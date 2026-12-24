@@ -133,12 +133,18 @@ def make_tools(con):
         cur = con.execute("INSERT INTO schedules(ts,every_min,task,last_run) VALUES(?,?,?,?)",
                           (now, every, a["task"], now))
         con.commit(); return {"id": cur.lastrowid, "scheduled_every_min": every, "task": a["task"]}
+    def plan_update(a):
+        row = con.execute("SELECT id,done FROM plans ORDER BY id DESC LIMIT 1").fetchone()
+        if not row: return {"error": "no plan"}
+        done = json.loads(row["done"]); done.append(a["step"])
+        con.execute("UPDATE plans SET done=? WHERE id=?", (json.dumps(done, ensure_ascii=False), row["id"]))
+        con.commit(); return {"done": done}
     def schedule_list(a):
         return [dict(r) for r in con.execute("SELECT id,every_min,task,enabled FROM schedules")]
     def schedule_delete(a):
         con.execute("DELETE FROM schedules WHERE id=?", (int(a["id"]),)); con.commit()
         return {"deleted": a["id"]}
-    return {"plan": plan, "schedule": schedule, "schedule_list": schedule_list, "schedule_delete": schedule_delete, "shell": tool_shell, "read_file": tool_read, "write_file": tool_write,
+    return {"plan": plan, "schedule": schedule, "plan_update": plan_update, "schedule_list": schedule_list, "schedule_delete": schedule_delete, "shell": tool_shell, "read_file": tool_read, "write_file": tool_write,
             "list_files": tool_list, "evaluate_job": evaluate,
             "remember": remember, "recall": recall, "fetch_url": tool_fetch}
 
@@ -166,7 +172,7 @@ def chat(con, session_id, user_text):
                             "tool_calls": json.loads(r["tool_calls"])})
         else:
             history.append({"role": r["role"], "content": r["content"]})
-    mem = [r[0] for r in con.execute("SELECT note FROM memory ORDER BY id DESC LIMIT 5")]
+    mem = agent.recall(5, user_text[:20]) or [r[0] for r in con.execute("SELECT note FROM memory ORDER BY id DESC LIMIT 5")]
     messages = [{"role": "system", "content": SYSTEM + "\nRules:\n" + agent.RULES + "\nMemory: " + json.dumps(mem, ensure_ascii=False)}]
     if len(history) > 40:
         # cut only at a user-message boundary so tool_calls/tool pairs stay intact
@@ -180,6 +186,7 @@ def chat(con, session_id, user_text):
         for n, d, props, req in [
         ("plan", "Record a step plan before multi-step work", {"steps": {"type": "array", "items": {"type": "string"}}}, ["steps"]),
         ("schedule", "Run a task repeatedly every N minutes", {"every_min": {"type": "integer"}, "task": {"type": "string"}}, ["every_min", "task"]),
+        ("plan_update", "Mark a plan step done", {"step": {"type": "string"}}, ["step"]),
         ("schedule_list", "List scheduled tasks", {}, []),
         ("schedule_delete", "Delete a scheduled task by id", {"id": {"type": "integer"}}, ["id"]),
         ("shell", "Run a shell command in the workspace", {"command": {"type": "string"}}, ["command"]),

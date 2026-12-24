@@ -102,7 +102,12 @@ TOOLS = {
     "recall": lambda a: recall(a.get("n", 5)),
 }
 
+import threading as _th
+_cap_lock = _th.Lock()
 def check_cap():
+    with _cap_lock:
+        return _check_cap_locked()
+def _check_cap_locked():
     today = time.strftime("%Y-%m-%d")
     u = json.loads(USAGE.read_text()) if USAGE.exists() else {}
     if u.get("date") != today: u = {"date": today, "calls": 0}
