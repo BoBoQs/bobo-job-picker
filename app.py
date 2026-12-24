@@ -56,7 +56,7 @@ button.ghost{background:#eceaff;color:#4433aa;padding:6px 12px;font-size:13px}
 .PASS{color:#1d9e63;font-weight:700}.REJECT{color:#e5484d;font-weight:700}.SKIP{color:#e8930c;font-weight:700}
 small{color:#888} .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 </style></head><body>
-<h1>岗位筛选 Agent</h1>
+<h1>岗位筛选 Agent</h1><p><a href="/">← 回聊天窗口</a></p>
 <p><small id="mode"></small></p>
 <textarea id="jd" rows="4" placeholder="粘贴岗位描述，例如：AI评测实习生 深圳南山 大模型评测与提示词优化 180元/天"></textarea>
 <p class="row"><button id="go">评估这个岗位</button>
@@ -76,19 +76,19 @@ small{color:#888} .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 <h2>评估历史</h2><div id="hist"></div>
 
 <script>
-const $=id=>document.getElementById(id);
+const $=id=>document.getElementById(id);const esc=t=>String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function api(path,body){const r=await fetch(path,{method:body?'POST':'GET',
  headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});return r.json();}
 async function load(){
  const s=await api('/api/state');
  $('mode').textContent=s.hasKey?'模型已接入：可勾选书面结论':'未填密钥：关键词筛选可用，填 .env 后重启可启用模型结论';
  $('kw').value=s.keywords.join('\\n'); $('rej').value=s.hard_reject.join('\\n');
- $('mem').innerHTML=s.memory.map(m=>`<p class="row"><span style="flex:1">${m.note}</span>
+ $('mem').innerHTML=s.memory.map(m=>`<p class="row"><span style="flex:1">${esc(m.note)}</span>
   <button class="ghost" onclick="delMem(${m.id})">删</button></p>`).join('')||'<small>暂无记忆</small>';
  $('hist').innerHTML=s.jobs.map(j=>`<div class="card"><span class="${j.verdict}">${j.verdict}</span>
-  <small>${new Date(j.ts*1000).toLocaleString()}</small><br>${j.text}
+  <small>${new Date(j.ts*1000).toLocaleString()}</small><br>${esc(j.text)}
   <br><small>命中：${j.hits.join('、')||'无'}；硬拒：${j.rejects.join('、')||'无'}</small>
-  ${j.note?`<br>${j.note}`:''}
+  ${j.note?`<br>${esc(j.note)}`:''}
   <p><button class="ghost" onclick="delJob(${j.id})">删除这条</button></p></div>`).join('')||'<small>暂无记录</small>';
 }
 async function delMem(id){await api('/api/memory/delete',{id});load();}
@@ -98,7 +98,7 @@ $('go').onclick=async()=>{const text=$('jd').value.trim();if(!text)return;
  const r=await api('/api/evaluate',{text,useLlm:$('useLlm').checked});
  $('out').innerHTML=`<div class="card"><span class="${r.verdict}">${r.verdict}</span>
   <br><small>命中：${r.hits.join('、')||'无'}；硬拒：${r.rejects.join('、')||'无'}</small>
-  ${r.note?`<br>${r.note}`:''}</div>`;load();};
+  ${r.note?`<br>${esc(r.note)}`:''}</div>`;load();};
 $('saveRules').onclick=async()=>{await api('/api/rules',{
  keywords:$('kw').value.split('\\n').map(x=>x.trim()).filter(Boolean),
  hard_reject:$('rej').value.split('\\n').map(x=>x.trim()).filter(Boolean)});

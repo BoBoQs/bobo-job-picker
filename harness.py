@@ -45,8 +45,10 @@ def safe_path(p):
     return target
 
 def tool_shell(a):
+    env = {k: v for k, v in os.environ.items()
+           if not any(x in k.upper() for x in ("KEY", "TOKEN", "SECRET", "PASSWORD"))}
     r = subprocess.run(a["command"], shell=True, cwd=WORK, capture_output=True,
-                       text=True, timeout=60)
+                       text=True, timeout=60, env=env)
     return {"exit": r.returncode, "stdout": r.stdout[-4000:], "stderr": r.stderr[-2000:]}
 
 def tool_read(a):
@@ -62,6 +64,15 @@ def tool_list(a):
     return {"files": sorted(str(p.relative_to(WORK)) for p in root.rglob("*") if p.is_file())[:200]}
 
 def tool_fetch(a):
+    import ipaddress, socket
+    from urllib.parse import urlparse as _up
+    u = _up(a["url"])
+    if u.scheme not in ("http", "https") or not u.hostname:
+        raise ValueError("only http/https URLs allowed")
+    for info in socket.getaddrinfo(u.hostname, None):
+        ip = ipaddress.ip_address(info[4][0])
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+            raise ValueError(f"refusing private/loopback address {ip}")
     req = urllib.request.Request(a["url"], headers={"User-Agent": "Mozilla/5.0"})
     with urllib.request.urlopen(req, timeout=30) as r:
         html = r.read(500000).decode("utf-8", "ignore")
@@ -110,27 +121,44 @@ def chat(con, session_id, user_text):
     mem = [r[0] for r in con.execute("SELECT note FROM memory ORDER BY id DESC LIMIT 5")]
     messages = [{"role": "system", "content": SYSTEM + "\nMemory: " + json.dumps(mem, ensure_ascii=False)}]
     messages += history + [{"role": "user", "content": user_text}]
+    schemas = [{"type": "function", "function": {"name": n, "description": d,
+        "parameters": {"type": "object", "properties": props, "required": req}}}
+        for n, d, props, req in [
+        ("shell", "Run a shell command in the workspace", {"command": {"type": "string"}}, ["command"]),
+        ("read_file", "Read a workspace file", {"path": {"type": "string"}}, ["path"]),
+        ("write_file", "Write a workspace file", {"path": {"type": "string"}, "content": {"type": "string"}}, ["path", "content"]),
+        ("list_files", "List workspace files", {"path": {"type": "string"}}, []),
+        ("fetch_url", "Download a web page as plain text", {"url": {"type": "string"}}, ["url"]),
+        ("evaluate_job", "Screen a job description", {"text": {"type": "string"}}, ["text"]),
+        ("remember", "Save a memory note", {"note": {"type": "string"}}, ["note"]),
+        ("recall", "Recall recent memory", {"n": {"type": "integer"}}, [])]]
     steps = []
     for _ in range(12):
-        out = agent.llm(messages).strip()
-        try:
-            call = json.loads(out.strip().strip("`").removeprefix("json").strip()); name, args = call["tool"], call.get("args", {})
-            if name not in tools: raise ValueError(name)
-        except Exception:
-            steps.append({"final": out}); break
-        try:
-            result = tools[name](args)
-        except Exception as e:
-            result = {"error": str(e)}
-        steps.append({"tool": name, "args": args, "result": result})
-        messages.append({"role": "assistant", "content": out})
-        messages.append({"role": "user", "content": "Tool result: " + json.dumps(result, ensure_ascii=False)[:6000]})
+        msg = agent.llm_chat(messages, schemas)
+        calls = msg.get("tool_calls") or []
+        if not calls:
+            steps.append({"final": msg.get("content") or ""}); break
+        messages.append(msg)
+        for call in calls:
+            name = call["function"]["name"]
+            try:
+                args = json.loads(call["function"].get("arguments") or "{}")
+                result = tools[name](args)
+            except Exception as e:
+                args, result = {}, {"error": str(e)}
+            steps.append({"tool": name, "args": args, "result": result})
+            messages.append({"role": "tool", "tool_call_id": call["id"],
+                             "content": json.dumps(result, ensure_ascii=False)[:6000]})
     final = next((s["final"] for s in steps if "final" in s), "（达到步数上限，任务未完成）")
     now = int(time.time())
     con.execute("INSERT INTO messages(session_id,ts,role,content) VALUES(?,?,?,?)",
                 (session_id, now, "user", user_text))
     con.execute("INSERT INTO messages(session_id,ts,role,content) VALUES(?,?,?,?)",
                 (session_id, now, "assistant", final))
+    for st in steps:
+        if "tool" in st:
+            con.execute("INSERT INTO messages(session_id,ts,role,content) VALUES(?,?,?,?)",
+                        (session_id, now, "tool", json.dumps(st, ensure_ascii=False)))
     con.commit()
     return {"steps": steps, "final": final}
 
@@ -154,7 +182,7 @@ button.ghost{background:#eceaff;color:#4433aa;padding:6px 12px;font-size:13px}
 input{padding:10px;border:1px solid #d8d8e8;border-radius:10px;font-size:14px}
 </style></head><body>
 <header><b>Agent</b><small id="mode"></small>
-<button class="ghost" id="newChat">新会话</button>
+<button class="ghost" id="newChat">新会话</button><select id="sess"><option value="">历史会话</option></select>
 <button class="ghost" onclick="location.href='/rules'">规则与记忆</button></header>
 <div id="log"></div>
 <footer><div id="keyBox" style="display:none" class="row">
@@ -178,11 +206,17 @@ async function send(){const text=$('input').value.trim();if(!text)return;$('inpu
  add('user',text);const wait=add('assistant','干活中…');
  try{const r=await api('/api/chat',{sessionId,text});sessionId=r.sessionId;wait.remove();
   for(const s of r.steps){if(s.tool)add('tool','🔧 '+s.tool+' '+JSON.stringify(s.args)+'\\n→ '+JSON.stringify(s.result).slice(0,600));}
-  add('assistant',r.final);
+  add('assistant',r.final);loadSess();
  }catch(e){wait.textContent='出错：'+e;}}
 $('send').onclick=send;
 $('input').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send();}});
-init();
+$('sess').onchange=async()=>{if(!$('sess').value)return;const r=await api('/api/sessions/'+$('sess').value);
+ sessionId=r.sessionId;$('log').innerHTML='';
+ for(const m of r.messages)add(m.role,m.content);};
+async function loadSess(){const s=await api('/api/state');
+ $('sess').innerHTML='<option value="">历史会话</option>'+s.sessions.map(x=>
+ `<option value="${x.id}">${x.id}. ${x.title.replace(/</g,'&lt;')}</option>`).join('');}
+init().then(loadSess);
 </script></body></html>"""
 
 class Handler(BaseHTTPRequestHandler):
@@ -196,7 +230,20 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlparse(self.path).path
         if path == "/api/state":
-            self.send_json({"hasKey": bool(agent.KEY), "model": agent.MODEL})
+            con = db()
+            self.send_json({"hasKey": bool(agent.KEY), "model": agent.MODEL,
+                "keywords": json.loads(con.execute("SELECT value FROM settings WHERE key='keywords'").fetchone()[0]),
+                "hard_reject": json.loads(con.execute("SELECT value FROM settings WHERE key='hard_reject'").fetchone()[0]),
+                "memory": [dict(r) for r in con.execute("SELECT * FROM memory ORDER BY id DESC LIMIT 50")],
+                "jobs": [{**dict(r), "hits": json.loads(r["hits"]), "rejects": json.loads(r["rejects"])}
+                         for r in con.execute("SELECT * FROM jobs ORDER BY id DESC LIMIT 50")],
+                "sessions": [dict(r) for r in con.execute("SELECT * FROM sessions ORDER BY id DESC LIMIT 20")]})
+            con.close()
+        elif path.startswith("/api/sessions/"):
+            con = db(); sid = int(path.rsplit("/", 1)[1])
+            self.send_json({"sessionId": sid, "messages": [dict(r) for r in con.execute(
+                "SELECT role, content FROM messages WHERE session_id=? AND role IN ('user','assistant') ORDER BY id", (sid,))]})
+            con.close()
         elif path == "/rules":
             import app as rules_app
             self.send_body(rules_app.PAGE.encode(), "text/html; charset=utf-8")
@@ -206,15 +253,20 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.send_body(PAGE.encode(), "text/html; charset=utf-8")
     def do_POST(self):
+        origin = self.headers.get("Origin", "")
+        if origin and urlparse(origin).netloc != self.headers.get("Host", ""):
+            self.send_json({"error": "cross-origin rejected"}); return
         data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
         path = urlparse(self.path).path
         if path == "/api/key":
-            key = data.get("key", "").strip()
+            key = data.get("key", "").strip().replace("\n", "").replace("\r", "")
+            if not key:
+                self.send_json({"error": "empty key"}); return
             env_path = BASE / ".env"
             lines = [l for l in (env_path.read_text().splitlines() if env_path.exists() else [])
                      if not l.startswith("LLM_API_KEY=")]
             lines.append(f"LLM_API_KEY={key}")
-            env_path.write_text("\n".join(lines) + "\n")
+            env_path.write_text("\n".join(lines) + "\n"); env_path.chmod(0o600)
             agent.KEY = key
             self.send_json({"ok": True}); return
         if path == "/api/chat":
