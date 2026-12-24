@@ -117,8 +117,7 @@ def make_tools(con):
         con.execute("INSERT INTO memory(ts,note) VALUES(?,?)", (int(time.time()), a["note"]))
         con.commit(); return "saved"
     def recall(a):
-        return [r[0] for r in con.execute("SELECT note FROM memory ORDER BY id DESC LIMIT ?",
-                                          (a.get("n", 5),))]
+        return agent.recall(a.get("n", 5), a.get("query", ""))
     return {"shell": tool_shell, "read_file": tool_read, "write_file": tool_write,
             "list_files": tool_list, "evaluate_job": evaluate,
             "remember": remember, "recall": recall, "fetch_url": tool_fetch}
@@ -160,7 +159,7 @@ def chat(con, session_id, user_text):
         ("fetch_url", "Download a web page as plain text", {"url": {"type": "string"}}, ["url"]),
         ("evaluate_job", "Screen a job description", {"text": {"type": "string"}}, ["text"]),
         ("remember", "Save a memory note", {"note": {"type": "string"}}, ["note"]),
-        ("recall", "Recall recent memory", {"n": {"type": "integer"}}, [])]]
+        ("recall", "Recall memory, optionally by keyword", {"n": {"type": "integer"}, "query": {"type": "string"}}, [])]]
     steps = []
     now = int(time.time())
     con.execute("INSERT INTO messages(session_id,ts,role,content) VALUES(?,?,?,?)",
@@ -193,6 +192,10 @@ def chat(con, session_id, user_text):
                 (session_id, now, "assistant", final))
     con.commit()
     (BASE / "heartbeat").write_text(str(int(time.time())))
+    with (BASE / "trace.jsonl").open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"ts": int(time.time()), "session": session_id,
+                            "steps": [{k: v for k, v in st.items() if k != "result"} for st in steps]},
+                           ensure_ascii=False) + "\n")
     return {"steps": steps, "final": final}
 
 PAGE = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
