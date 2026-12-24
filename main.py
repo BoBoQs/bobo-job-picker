@@ -80,7 +80,7 @@ def run(task):
     for _ in range(6):
         out = llm(messages).strip()
         try:
-            call = json.loads(out)
+            call = json.loads(out.strip().strip("`").removeprefix("json").strip())
             name, args = call["tool"], call.get("args", {})
         except Exception:
             steps.append({"final": out}); break

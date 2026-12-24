@@ -12,7 +12,7 @@ evaluate_job, remember, recall. File tools are confined to the workspace
 folder; shell runs inside it with a 60s timeout. Sessions and memory live
 in agent.db (SQLite) and are editable from the page.
 """
-import argparse, json, os, sqlite3, subprocess, time
+import argparse, json, os, re, sqlite3, subprocess, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
@@ -61,6 +61,14 @@ def tool_list(a):
     root = safe_path(a.get("path", "."))
     return {"files": sorted(str(p.relative_to(WORK)) for p in root.rglob("*") if p.is_file())[:200]}
 
+def tool_fetch(a):
+    req = urllib.request.Request(a["url"], headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        html = r.read(500000).decode("utf-8", "ignore")
+    text = re.sub(r"(?is)<(script|style).*?</\1>", " ", html)
+    text = re.sub(r"(?s)<[^>]+>", " ", text)
+    return {"text": re.sub(r"\s+", " ", text).strip()[:8000]}
+
 def make_tools(con):
     def evaluate(a):
         kw = json.loads(con.execute("SELECT value FROM settings WHERE key='keywords'").fetchone()[0])
@@ -81,13 +89,14 @@ def make_tools(con):
                                           (a.get("n", 5),))]
     return {"shell": tool_shell, "read_file": tool_read, "write_file": tool_write,
             "list_files": tool_list, "evaluate_job": evaluate,
-            "remember": remember, "recall": recall}
+            "remember": remember, "recall": recall, "fetch_url": tool_fetch}
 
 SYSTEM = """You are a coding/ops agent in a chat window. The user gives tasks; you do them with tools and report results.
 Tools (reply ONLY with JSON {"tool": name, "args": {...}} to call one):
 - shell(command): run a shell command inside the workspace folder
 - read_file(path), write_file(path, content), list_files(path)
 - evaluate_job(text): screen a job description against the user's rules
+- fetch_url(url): download a web page (e.g. a job posting link) as plain text
 - remember(note), recall(n): long-term memory
 When the task is done, reply with plain text: conclusion first, then what you did and evidence.
 Never invent results: verify with tools before claiming success.
@@ -105,7 +114,7 @@ def chat(con, session_id, user_text):
     for _ in range(12):
         out = agent.llm(messages).strip()
         try:
-            call = json.loads(out); name, args = call["tool"], call.get("args", {})
+            call = json.loads(out.strip().strip("`").removeprefix("json").strip()); name, args = call["tool"], call.get("args", {})
             if name not in tools: raise ValueError(name)
         except Exception:
             steps.append({"final": out}); break
