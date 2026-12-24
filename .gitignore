@@ -5,3 +5,4 @@ usage.json
 heartbeat
 watchdog.log
 __pycache__/
+agent.db
