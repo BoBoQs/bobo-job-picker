@@ -65,7 +65,7 @@ _CLAUSE_SPLIT = re.compile(
     r"只负责|只做|只需|仅需|只招|可要|可是|可需|但可|却可|"
     r"以及|并且|且)")
 _NEG_PATTERNS = re.compile(
-    r"(?:不涉及|无需具备|无需会|无需|不用|不要求|不需要|不做|不必须|非必须|"
+    r"(?:不涉及|无需具备|无需会|无需|不用|不要求|不需要|不要|不做|不必须|非必须|"
     r"不强制要求|不强制|不硬性|没有要求|无要求|不接受|不含|不包括|免于|免得|"
     r"不会|不能|不可|不必|不需|不须|无须|不具备|不擅长|没做过|没有|未要求|没要求|"
     r"不包含)")
@@ -125,7 +125,8 @@ def evaluate_job(text, kw=None, rej=None):
 # --- redaction for logs / traces / eval.jsonl ---
 _SECRET_NAME = r"[A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL)[A-Z0-9_]*"
 _SECRET_JSON_RE = re.compile(
-    r'(?i)(["\'])(%s)(\1)(\s*[:=]\s*)(["\'])([^"\']*)(\5)' % _SECRET_NAME)
+    r'(?i)(\\*["\'])(%s)(\1)(\s*[:=]\s*)(\\*["\'])'
+    r'((?:\\.|[^"\'\\])*)(\5)' % _SECRET_NAME)
 _SECRET_ASSIGN = re.compile(
     r"(?i)\b([A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL)[A-Z0-9_]*)"
     r"\s*[=:]\s*\S+")

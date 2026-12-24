@@ -1114,7 +1114,30 @@ try:
               _cp.returncode != 0 and "AGENT_TOKEN" in (_cp.stderr + _cp.stdout))
     check("audit7 tests sandbox does not use repo root",
           pathlib.Path(harness.BASE).resolve() != _repo.resolve())
-    print("round 7 audit7 regression tests passed")
+
+    # --- round 8: audit8 non-blocking hardening regressions ---
+    import re as _re8
+    _esc_src = '{"api_key": "abc\\"dEf987654"}'
+    _esc_red = main.redact_text(_esc_src)
+    check("audit8 redacts escaped-quote JSON value",
+          "dEf987654" not in _esc_red and "***" in _esc_red)
+    _dbl_src = '{\\"api_key\\": \\"DOUBLE_ESC_999\\"}'
+    _dbl_red = main.redact_text(_dbl_src)
+    check("audit8 redacts double-encoded JSON secret",
+          "DOUBLE_ESC_999" not in _dbl_red and "***" in _dbl_red)
+    check("audit8 screening treats 不要 as negation",
+          main.evaluate_job("AI评测 不要剪辑")["verdict"] == "PASS")
+    _demo8 = (_repo / "demo.html").read_text(encoding="utf-8")
+    _m8 = _re8.search(r"const NEG_PATTERN=/(.*?)/g;", _demo8)
+    check("audit8 demo.html NEG_PATTERN syncs 不要",
+          bool(_m8) and "|不要|" in _m8.group(1))
+    _verify8 = (_repo / "verify.py").read_text(encoding="utf-8")
+    _sec06_src = _verify8.split("def t_sec06():", 1)[1].split("\ndef ", 1)[0]
+    check("audit8 verify t_sec06 sets PYTHONPYCACHEPREFIX for subprocesses",
+          "PYTHONPYCACHEPREFIX" in _sec06_src)
+    check("audit8 verify.py vacuous SUITES assertion removed",
+          'assert "SUITES" or True' not in _verify8)
+    print("round 7 audit7 + round 8 audit8 regression tests passed")
 finally:
     for _k, _v in _ORIG_MAIN.items():
         setattr(main, _k, _v)

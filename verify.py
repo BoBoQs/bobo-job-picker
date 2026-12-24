@@ -568,17 +568,19 @@ def _auth_api_suite(handler_cls):
 def t_sec06():
     base_env = {k: v for k, v in os.environ.items() if k != "AGENT_TOKEN"}
     checked = 0
-    for script in ("harness.py", "app.py"):
-        for val in (None, "", "   ", "\t\n"):
-            env = dict(base_env)
-            if val is not None:
-                env["AGENT_TOKEN"] = val
-            cp = subprocess.run([sys.executable, script, "--host", "0.0.0.0"],
-                                cwd=REPO, env=env, capture_output=True,
-                                text=True, timeout=15)
-            assert cp.returncode != 0, (script, repr(val), cp.returncode)
-            assert "AGENT_TOKEN" in (cp.stdout + cp.stderr), (script, repr(val))
-            checked += 1
+    with tempfile.TemporaryDirectory(prefix="verify-sec06-pycache-") as pyc:
+        base_env["PYTHONPYCACHEPREFIX"] = pyc
+        for script in ("harness.py", "app.py"):
+            for val in (None, "", "   ", "\t\n"):
+                env = dict(base_env)
+                if val is not None:
+                    env["AGENT_TOKEN"] = val
+                cp = subprocess.run([sys.executable, script, "--host", "0.0.0.0"],
+                                    cwd=REPO, env=env, capture_output=True,
+                                    text=True, timeout=15)
+                assert cp.returncode != 0, (script, repr(val), cp.returncode)
+                assert "AGENT_TOKEN" in (cp.stdout + cp.stderr), (script, repr(val))
+                checked += 1
     _auth_api_suite(harness.Handler)
     _auth_api_suite(app.Handler)
     for name in ("harness.py", "app.py"):
@@ -822,9 +824,12 @@ def t_sec10():
         "AKIAABCDEF", "abcdefghijklmnop", "sk-ant-1234567890",
         "oc_sk-1234567890", "abc12345", "NESTED_SECRET", "SECRET_TES",
         "SECRET_TEST_KEY_1234567890", "SECRET_ENV_VAL_777",
+        "dEf987654", "DOUBLE_ESC_999",
     ]
     samples = [
         '{"api_key": "SUPERSECRET_JSON_KEY_12345", "LLM_API_KEY": "MY_LLM_SECRET_67890"}',
+        '{"api_key": "abc\\"dEf987654"}',
+        '{\\"api_key\\": \\"DOUBLE_ESC_999\\"}',
         "{'token': 'SECRET_SINGLE_QUOTE_999'}",
         "AWS_ACCESS_KEY_ID=AKIAABCDEFGHIJKLMNOP",
         "Bearer abcdefghijklmnop",
@@ -866,7 +871,7 @@ def t_sec10():
         _no_secret(trace_text, forbidden)
         for line in trace_text.splitlines():
             json.loads(line)
-    return "redact_text/obj/_clip + eval.jsonl + trace.jsonl cover JSON keys, dict keys, nested, boundary clip"
+    return "redact_text/obj/_clip + eval.jsonl + trace.jsonl cover JSON keys, escaped quotes/double-encoded JSON, dict keys, nested, boundary clip"
 
 
 def t_sec11():
@@ -1571,6 +1576,7 @@ def t_scr04():
         ("AI评测 无需经验且不涉及视频剪辑", "PASS"),
         ("AI评测 不会剪辑", "PASS"),
         ("AI评测 不可剪辑", "PASS"),
+        ("AI评测 不要剪辑", "PASS"),
         ("AI评测 不涉及:剪辑", "PASS"),
         ("AI评测 不涉及AI和剪辑", "PASS"),
         ("AI评测 无需经验且要剪辑", "REJECT"),
@@ -1578,7 +1584,7 @@ def t_scr04():
     for text, exp in rules:
         got = main.evaluate_job(text)["verdict"]
         assert got == exp, (text, exp, got)
-    return "2/2 bare 并 fixes PASS; 15/15 prior negation/boundary rules match"
+    return "2/2 bare 并 fixes PASS; 16/16 prior negation/boundary rules match"
 
 
 def t_scr05():
@@ -1615,7 +1621,8 @@ def t_scr06():
         "AI评测实习生，不需要会剪辑", "AI评测 不做测试只做剪辑",
         "AI评测 虽然不要求加班可要剪辑",
         "AI评测 无需经验且不涉及视频剪辑", "AI评测 不会剪辑",
-        "AI评测 不可剪辑", "AI评测 不涉及:剪辑",
+        "AI评测 不可剪辑", "AI评测 不要剪辑", "AI评测 不要剪辑 负责剪辑",
+        "AI评测 不涉及:剪辑",
         "AI评测 不涉及AI和剪辑", "AI评测 无需经验且要剪辑",
         "AI评测 要求英语六级", "AI评测 要求英语四级",
         "AI评测 要求四六级", "AI评测 无需英语六级",
@@ -1745,7 +1752,6 @@ def t_evl02():
         assert key in src, key
     assert "os.environ.clear()" in src and "os.environ.update" in src, \
         "tests.py must snapshot/restore process environment"
-    assert "SUITES" or True
     res = SUITES.get("tests.py", {})
     assert res.get("code") == 0, (res.get("code"), res.get("stderr", "")[-300:])
     return "tests.py exit 0; env/monkeypatch snapshot+try/finally restore verified statically and by run"
@@ -2055,7 +2061,7 @@ def t_doc03():
 
 
 def t_doc04():
-    skip_names = {"FIXED.md", "spec.md", "audit7.md", "prompt.txt",
+    skip_names = {"FIXED.md", "spec.md", "audit7.md", "audit8.md", "prompt.txt",
                   "prompt-spec.txt", "ds.log", "ds-spec.log"}
     exts = {".py", ".sh", ".md", ".html", ".yml", ".yaml", ".json",
             ".jsonl", ".txt", ".example", ".cfg", ".ini"}
