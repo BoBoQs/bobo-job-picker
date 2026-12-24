@@ -1,6 +1,6 @@
 # job-screen-agent
 
-一个最小可用的个人岗位筛选 agent（智能体）：模型自己决定调工具，评估岗位、写记忆、给结论。单文件、零依赖，Python 3.10+ 拿到就能跑。
+一个最小可用的个人岗位筛选 agent（智能体）：模型自己决定调工具，评估岗位、写记忆、给结论。多文件模块化、零第三方依赖，Python 3.10+ 拿到就能跑。
 
 ## 快速开始
 
@@ -16,15 +16,16 @@ cp .env.example .env       # 或在页面里粘贴密钥保存，不用改文件
 
 ## 它做了什么
 
-- **工具调用循环**：模型自主决定调用 `evaluate_job`（岗位评估）、`remember`（写记忆）、`recall`（读记忆），不是写死流程。
+- **工具调用循环**：模型自主决定调用 `evaluate_job` / `evaluate_job_deep`（岗位评估）、`remember`（写记忆）、`recall`（读记忆）、`plan*`（计划）、`schedule*`（定时任务）、文件/受限命令/网页抓取工具，不是写死流程。
 - **规则文件** `RULES.md`：精品岗关键词、硬拒清单（剪辑/语种/直播运营/数据标注/新媒体泛运营/BIM）、不编造、成本敏感。改规则不用改代码。
-- **评估集** `eval_set.jsonl` + `eval.py`：10 条带标注岗位测筛选工具；`tests.py` 单元测试覆盖路径逃逸、抓取拦截、数据库读写，CI 自动跑。
-- **防注入与安全**：岗位描述是数据不是指令；工具结果走 `role: tool` 通道；抓取工具拒绝本地文件与内网地址；页面输出转义防 XSS；跨站请求被拒；命令执行环境剔除密钥。
-- **成本上限**：每日模型调用封顶 50 次，计数落 `usage.json`。
-- **留痕**：每轮写 `eval.jsonl` 评估日志和 `heartbeat` 心跳，`watchdog.sh` 查心跳超时报警。
-- **聊天窗口** `harness.py`：像 Claude Code / Codex 一样对话派活，agent 自己调工具干活并回报考证。工具：执行命令、读写文件、列文件、抓取网页、评估岗位、记忆。岗位描述可以粘贴文本，也可以丢链接让它抓。文件操作限工作区内。
-- **规则与记忆页**：聊天页右上角进入，评估历史、记忆、筛选规则都在页面里改，保存即生效。
-- **可编辑数据库** `agent.db`（SQLite）：关键词、硬拒清单、记忆、历史记录全存这里，页面改或直接用 SQLite 工具改都行。
+- **评估集** `eval_set.jsonl` + `eval.py`：10 条带标注岗位测筛选工具；`tests.py` 单元测试、`agent_eval.py` 离线 agent 级评估（用脚本化假模型驱动真实循环），CI 全部自动跑。
+- **防注入与安全**：岗位描述/文件/网页是数据不是指令；工具结果走 `role: tool` 通道；抓取工具拒绝本地文件与内网地址并固定已校验 IP 防 DNS rebinding；页面输出转义防 XSS；跨站请求被拒；shell 改为 `shell=False` 参数白名单并白名单化环境变量（不泄漏任何密钥）。
+- **鉴权**：设置 `AGENT_TOKEN` 后所有 `/api/*` GET/POST 都要求 `X-Agent-Token`（常量时间比较，返回 401/403/400/413），页面右上/顶部有令牌输入框并自动携带；`--host 0.0.0.0` 等非回环地址强制要求令牌。
+- **成本上限**：每日模型调用封顶 50 次，token 用量也设上限，计数落 `usage.json`；跨进程文件锁 + 原子替换写，损坏自动留档恢复。
+- **留痕**：每轮写 `trace.jsonl`（含工具参数与结果，密钥脱敏）、`eval.jsonl` 评估日志和 `heartbeat` 心跳，`watchdog.sh` 查心跳超时报警。
+- **聊天窗口** `harness.py`：像 Claude Code / Codex 一样对话派活，agent 自己调工具干活并回报考证。文件操作限工作区内；定时任务最短 5 分钟，后台线程执行，无密钥时跳过且不建空会话。
+- **规则与记忆页**：聊天页右上角进入，评估历史、记忆、筛选规则、定时任务都在页面里改，保存即生效。
+- **可编辑数据库** `agent.db`（SQLite）：关键词、硬拒清单、记忆、历史记录、计划、定时任务全存这里；记忆用 FTS5 external-content + SQLite 触发器同步，中文按关键词/`LIKE` 召回。
 
 ## 判定口径
 
@@ -36,11 +37,8 @@ cp .env.example .env       # 或在页面里粘贴密钥保存，不用改文件
 
 ## 诚实边界
 
-筛选工具本质是关键词匹配，语义判断靠模型在循环里补。它是单用途、单次运行的最小 agent，不会自己定时醒来，也没有多 agent 协作。做它是为了把 agent 的架构、记忆、评估、防注入、成本控制亲手验一遍。
+筛选工具本质是关键词匹配（否定语境按分句判定），语义判断靠模型在循环里补。`shell` 工具不是完整 OS 沙箱，而是 `shell=False` + 命令/路径白名单的受限命令执行；需要完整沙箱时应放到容器里跑。它是单用途、单用户的最小 agent，没有多 agent 协作；定时任务由 `harness.py` 常驻进程内的后台线程触发（最短 5 分钟），进程退出即停止。做它是为了把 agent 的架构、记忆、评估、防注入、成本控制亲手验一遍。
 
 ## License
 
 MIT
-
-
-Tools: evaluate_job, evaluate_job_deep (two-stage semantic), plan/plan_get/plan_update, schedule/schedule_list/schedule_pause/schedule_delete, fetch_url, shell (workspace-confined), read/write/list files, remember/recall (FTS5+LIKE). Set AGENT_TOKEN to require X-Agent-Token on POST. Eval: `python3 agent_eval.py` (offline) and `--live` (real model).

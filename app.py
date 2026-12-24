@@ -5,14 +5,16 @@ Run:  python3 app.py            -> http://127.0.0.1:8765
       python3 app.py --port 9000 --host 0.0.0.0
 
 Everything a user can change lives in agent.db (SQLite): screening keywords,
-hard-reject list, memory notes, and every evaluated job. Edit them in the
-browser; no code or config files to touch. Without an LLM key the keyword
-screening still works; with a key the agent loop gives a written verdict.
+hard-reject list, memory notes, scheduled tasks and every evaluated job. Edit
+them in the browser; no code or config files to touch. Without an LLM key the
+keyword screening still works; with a key the agent gives a semantic verdict.
+Set AGENT_TOKEN to require X-Agent-Token on every /api/* request; the page has
+a token field and sends it automatically. Non-loopback hosts require a token.
 """
-import argparse, json, sqlite3, time
+import argparse, hmac, json, os, sqlite3, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import urlparse
 
 import main as agent
 
@@ -26,6 +28,8 @@ def db():
     CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, ts INTEGER, text TEXT,
         verdict TEXT, hits TEXT, rejects TEXT, note TEXT DEFAULT '');
     CREATE TABLE IF NOT EXISTS memory(id INTEGER PRIMARY KEY, ts INTEGER, note TEXT);
+    CREATE TABLE IF NOT EXISTS schedules(id INTEGER PRIMARY KEY, ts INTEGER,
+        every_min INTEGER, task TEXT, last_run INTEGER, enabled INTEGER DEFAULT 1);
     """)
     for key, default in (("keywords", agent.KEYWORDS), ("hard_reject", agent.HARD_REJECT)):
         con.execute("INSERT OR IGNORE INTO settings VALUES(?,?)", (key, json.dumps(default, ensure_ascii=False)))
@@ -54,7 +58,7 @@ button.ghost{background:#eceaff;color:#4433aa;padding:6px 12px;font-size:13px}
 small{color:#888} .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 </style></head><body>
 <h1>岗位筛选 Agent</h1><p><a href="/">← 回聊天窗口</a></p>
-<p><small id="mode"></small></p>
+<p class="row"><small id="mode"></small><input id="token" type="password" placeholder="访问令牌(可选)" style="max-width:180px"></p>
 <textarea id="jd" rows="4" placeholder="粘贴岗位描述，例如：AI评测实习生 深圳南山 大模型评测与提示词优化 180元/天"></textarea>
 <p class="row"><button id="go">评估这个岗位</button>
 <label><input type="checkbox" id="useLlm" style="width:auto"> 用模型给书面结论（需密钥）</label></p>
@@ -65,6 +69,12 @@ small{color:#888} .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 <p><b>硬拒清单</b>（每行一个）</p><textarea id="rej" rows="4"></textarea>
 <p><button class="ghost" id="saveRules">保存规则</button> <small id="ruleMsg"></small></p></div>
 
+<h2>定时任务（最短 5 分钟）</h2>
+<div class="card"><div id="sched"></div>
+<p class="row"><input id="schedTask" placeholder="定时任务内容" style="flex:1">
+<input id="schedEvery" type="number" min="5" value="60" style="width:90px">
+<button class="ghost" id="addSched">添加</button></p></div>
+
 <h2>记忆（可编辑）</h2>
 <div class="card"><div id="mem"></div>
 <p class="row"><input id="newMem" placeholder="加一条记忆" style="flex:1">
@@ -74,121 +84,227 @@ small{color:#888} .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 
 <script>
 const $=id=>document.getElementById(id);const esc=t=>String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const tokEl=$('token');tokEl.value=localStorage.getItem('agentToken')||'';
+tokEl.onchange=()=>{localStorage.setItem('agentToken',tokEl.value.trim());load().catch(()=>{});};
 async function api(path,body){const r=await fetch(path,{method:body?'POST':'GET',
- headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});return r.json();}
+ headers:{'Content-Type':'application/json','X-Agent-Token':localStorage.getItem('agentToken')||''},
+ body:body?JSON.stringify(body):undefined});let j={};try{j=await r.json();}catch(e){}
+ if(!r.ok){throw new Error(j.error||('HTTP '+r.status));}return j;}
 async function load(){
  const s=await api('/api/state');
  $('mode').textContent=s.hasKey?'模型已接入：可勾选书面结论':'未填密钥：关键词筛选可用，填 .env 后重启可启用模型结论';
  $('kw').value=s.keywords.join('\\n'); $('rej').value=s.hard_reject.join('\\n');
+ $('sched').innerHTML=(s.schedules||[]).map(x=>`<p class="row"><span style="flex:1">#${Number(x.id)} 每 ${Number(x.every_min)} 分钟：${esc(x.task)} ${x.enabled?'（启用）':'（暂停）'}</span>
+  <button class="ghost" onclick="pauseSched(${Number(x.id)},${x.enabled?0:1})">${x.enabled?'暂停':'恢复'}</button>
+  <button class="ghost" onclick="delSched(${Number(x.id)})">删</button></p>`).join('')||'<small>暂无定时任务</small>';
  $('mem').innerHTML=s.memory.map(m=>`<p class="row"><span style="flex:1">${esc(m.note)}</span>
-  <button class="ghost" onclick="delMem(${m.id})">删</button></p>`).join('')||'<small>暂无记忆</small>';
- $('hist').innerHTML=s.jobs.map(j=>`<div class="card"><span class="${j.verdict}">${j.verdict}</span>
+  <button class="ghost" onclick="delMem(${Number(m.id)})">删</button></p>`).join('')||'<small>暂无记忆</small>';
+ $('hist').innerHTML=s.jobs.map(j=>`<div class="card"><span class="${esc(j.verdict)}">${esc(j.verdict)}</span>
   <small>${new Date(j.ts*1000).toLocaleString()}</small><br>${esc(j.text)}
   <br><small>命中：${esc(j.hits.join('、'))||'无'}；硬拒：${esc(j.rejects.join('、'))||'无'}</small>
   ${j.note?`<br>${esc(j.note)}`:''}
-  <p><button class="ghost" onclick="delJob(${j.id})">删除这条</button></p></div>`).join('')||'<small>暂无记录</small>';
+  <p><button class="ghost" onclick="delJob(${Number(j.id)})">删除这条</button></p></div>`).join('')||'<small>暂无记录</small>';
 }
-async function delMem(id){await api('/api/memory/delete',{id});load();}
-async function delJob(id){await api('/api/jobs/delete',{id});load();}
+async function delMem(id){try{await api('/api/memory/delete',{id});await load();}catch(e){alert(e.message);}}
+async function delJob(id){try{await api('/api/jobs/delete',{id});await load();}catch(e){alert(e.message);}}
+async function pauseSched(id,enabled){try{await api('/api/schedules/pause',{id,enabled});await load();}catch(e){alert(e.message);}}
+async function delSched(id){try{await api('/api/schedules/delete',{id});await load();}catch(e){alert(e.message);}}
+$('addSched').onclick=async()=>{try{await api('/api/schedules/add',{task:$('schedTask').value.trim(),every_min:Number($('schedEvery').value)});$('schedTask').value='';await load();}catch(e){alert(e.message);}};
 $('go').onclick=async()=>{const text=$('jd').value.trim();if(!text)return;
  $('out').innerHTML='<div class="card">评估中…</div>';
- const r=await api('/api/evaluate',{text,useLlm:$('useLlm').checked});
- $('out').innerHTML=`<div class="card"><span class="${r.verdict}">${r.verdict}</span>
+ try{const r=await api('/api/evaluate',{text,useLlm:$('useLlm').checked});
+ $('out').innerHTML=`<div class="card"><span class="${esc(r.verdict)}">${esc(r.verdict)}</span>
   <br><small>命中：${esc(r.hits.join('、'))||'无'}；硬拒：${esc(r.rejects.join('、'))||'无'}</small>
-  ${r.note?`<br>${esc(r.note)}`:''}</div>`;load();};
-$('saveRules').onclick=async()=>{await api('/api/rules',{
+  ${r.note?`<br>${esc(r.note)}`:''}</div>`;await load();}catch(e){$('out').innerHTML='<div class="card">出错：'+esc(e.message)+'</div>';}};
+$('saveRules').onclick=async()=>{try{await api('/api/rules',{
  keywords:$('kw').value.split('\\n').map(x=>x.trim()).filter(Boolean),
  hard_reject:$('rej').value.split('\\n').map(x=>x.trim()).filter(Boolean)});
- $('ruleMsg').textContent='已保存';load();};
+ $('ruleMsg').textContent='已保存';await load();}catch(e){$('ruleMsg').textContent='保存失败：'+e.message;}};
 $('addMem').onclick=async()=>{const note=$('newMem').value.trim();if(!note)return;
- await api('/api/memory/add',{note});$('newMem').value='';load();};
-load();
+ try{await api('/api/memory/add',{note});$('newMem').value='';await load();}catch(e){alert(e.message);}};
+load().catch(e=>{$('mode').textContent='加载失败：'+e.message+'（请检查访问令牌）';});
 </script></body></html>"""
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
-    def send_json(self, obj):
-        body = json.dumps(obj, ensure_ascii=False).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
+    def send_body(self, body, ctype, status=200):
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        self.end_headers(); self.wfile.write(body)
+        self.end_headers()
+        if getattr(self, "command", "") != "HEAD":
+            self.wfile.write(body)
+    def send_json(self, obj, status=200):
+        self.send_body(json.dumps(obj, ensure_ascii=False).encode(), "application/json; charset=utf-8", status)
+    def send_error_json(self, status, msg):
+        self.send_json({"error": msg}, status)
+    def _auth_ok(self):
+        token = os.environ.get("AGENT_TOKEN", "")
+        if not token:
+            return True
+        provided = self.headers.get("X-Agent-Token", "")
+        return hmac.compare_digest(provided.encode("utf-8"), token.encode("utf-8"))
+    def _read_json_body(self):
+        raw_len = self.headers.get("Content-Length")
+        try:
+            length = int(raw_len) if raw_len not in (None, "") else 0
+        except (ValueError, TypeError):
+            self.send_error_json(400, "bad content-length"); return None
+        if length < 0:
+            self.send_error_json(400, "negative content-length"); return None
+        if length > 200000:
+            self.send_error_json(413, "body too large"); return None
+        try:
+            data = json.loads(self.rfile.read(length) or b"{}")
+            if not isinstance(data, dict):
+                raise ValueError("body must be a JSON object")
+        except Exception:
+            self.send_error_json(400, "bad json"); return None
+        return data
     def do_GET(self):
-        if urlparse(self.path).path == "/api/state":
+        path = urlparse(self.path).path
+        if path.startswith("/api/") and not self._auth_ok():
+            self.send_error_json(401, "unauthorized"); return
+        if path == "/api/state":
             con = db()
-            self.send_json({
-                "hasKey": bool(agent.KEY),
-                "keywords": get_list(con, "keywords"),
-                "hard_reject": get_list(con, "hard_reject"),
-                "memory": [dict(r) for r in con.execute("SELECT * FROM memory ORDER BY id DESC LIMIT 50")],
-                "jobs": [{**dict(r), "hits": json.loads(r["hits"]), "rejects": json.loads(r["rejects"])}
-                         for r in con.execute("SELECT * FROM jobs ORDER BY id DESC LIMIT 50")],
-            }); con.close()
+            try:
+                self.send_json({
+                    "hasKey": bool(agent.KEY),
+                    "model": agent.MODEL,
+                    "keywords": get_list(con, "keywords"),
+                    "hard_reject": get_list(con, "hard_reject"),
+                    "memory": [dict(r) for r in con.execute("SELECT * FROM memory ORDER BY id DESC LIMIT 50")],
+                    "jobs": [{**dict(r), "hits": json.loads(r["hits"]), "rejects": json.loads(r["rejects"])}
+                             for r in con.execute("SELECT * FROM jobs ORDER BY id DESC LIMIT 50")],
+                    "schedules": [dict(r) for r in con.execute("SELECT id,every_min,task,enabled,last_run FROM schedules ORDER BY id DESC")],
+                })
+            finally:
+                con.close()
+        elif path.startswith("/api/"):
+            self.send_error_json(404, "unknown path")
         else:
-            body = PAGE.encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers(); self.wfile.write(body)
+            self.send_body(PAGE.encode(), "text/html; charset=utf-8")
     def do_POST(self):
+        if not self._auth_ok():
+            self.send_error_json(401, "unauthorized"); return
         origin = self.headers.get("Origin", "")
         if origin and urlparse(origin).netloc != self.headers.get("Host", ""):
-            self.send_json({"error": "cross-origin rejected"}); return
-        _d = getattr(self, "_data", None)
-        import hmac as _hmac
-        _tok = __import__("os").environ.get("AGENT_TOKEN", "")
-        if _tok and not _hmac.compare_digest(self.headers.get("X-Agent-Token", ""), _tok):
-            self.send_response(401); self.end_headers(); self.wfile.write(b'{"error":"unauthorized"}'); return
-        try:
-            _len = int(self.headers.get("Content-Length", 0))
-        except ValueError:
-            self.send_response(400); self.end_headers(); return
-        if _len < 0 or _len > 200000:
-            self.send_response(413); self.end_headers(); return
-        try:
-            data = _d if _d is not None else json.loads(self.rfile.read(_len) or b"{}")
-        except Exception:
-            self.send_response(400); self.end_headers(); return
+            self.send_error_json(403, "cross-origin rejected"); return
+        data = getattr(self, "_data", None)
+        if data is None:
+            data = self._read_json_body()
+            if data is None:
+                return
         path = urlparse(self.path).path
         con = db()
-        if path == "/api/evaluate":
-            text = data.get("text", "").strip()
-            verdict, hits, rejects = screen(con, text)
-            note = ""
-            if data.get("useLlm") and agent.KEY:
+        try:
+            if path == "/api/evaluate":
+                raw_text = data.get("text")
+                if not isinstance(raw_text, str) or not raw_text.strip():
+                    self.send_error_json(400, "empty text"); return
+                text = raw_text.strip()
+                kw, rej = get_list(con, "keywords"), get_list(con, "hard_reject")
+                note = ""
+                semantic = None
+                if data.get("useLlm") and agent.KEY:
+                    try:
+                        sem = agent.evaluate_job_semantic(text, kw, rej)
+                        verdict = sem.get("verdict")
+                        if verdict not in ("PASS", "SKIP", "REJECT"):
+                            raise ValueError("invalid semantic verdict")
+                        hits = sem.get("hits", [])
+                        rejects = sem.get("rejects", [])
+                        semantic = sem.get("semantic")
+                        reason = (semantic or {}).get("reason", "") if isinstance(semantic, dict) else ""
+                        note = f"模型结论：{verdict}；依据：{reason}" if reason else f"模型结论：{verdict}"
+                    except Exception as e:
+                        r = agent.evaluate_job(text, kw, rej)
+                        verdict, hits, rejects = r["verdict"], r["hits"], r["rejects"]
+                        note = f"模型调用失败（{e}），以上为关键词判定。"
+                else:
+                    r = agent.evaluate_job(text, kw, rej)
+                    verdict, hits, rejects = r["verdict"], r["hits"], r["rejects"]
+                con.execute("INSERT INTO jobs(ts,text,verdict,hits,rejects,note) VALUES(?,?,?,?,?,?)",
+                            (int(time.time()), text, verdict,
+                             json.dumps(hits, ensure_ascii=False),
+                             json.dumps(rejects, ensure_ascii=False), note))
+                con.commit()
+                self.send_json({"verdict": verdict, "hits": hits, "rejects": rejects,
+                                "note": note, "semantic": semantic})
+            elif path == "/api/rules":
+                for key in ("keywords", "hard_reject"):
+                    vals = data.get(key, [])
+                    if not isinstance(vals, list) or not all(isinstance(x, str) for x in vals):
+                        self.send_error_json(400, f"{key} must be a list of strings"); return
+                    vals = [x.strip() for x in vals if x.strip()]
+                    con.execute("INSERT OR REPLACE INTO settings VALUES(?,?)",
+                                (key, json.dumps(vals, ensure_ascii=False)))
+                con.commit(); self.send_json({"ok": True})
+            elif path == "/api/memory/add":
+                note = data.get("note")
+                if not isinstance(note, str) or not note.strip():
+                    self.send_error_json(400, "empty note"); return
+                agent.remember(note, con=con)
+                self.send_json({"ok": True})
+            elif path == "/api/memory/delete":
+                try: mid = int(data.get("id"))
+                except (TypeError, ValueError):
+                    self.send_error_json(400, "bad id"); return
+                res = agent.delete_memory(mid, con=con)
+                self.send_json({"ok": True, **res})
+            elif path == "/api/jobs/delete":
+                try: jid = int(data.get("id"))
+                except (TypeError, ValueError):
+                    self.send_error_json(400, "bad id"); return
+                con.execute("DELETE FROM jobs WHERE id=?", (jid,)); con.commit()
+                self.send_json({"ok": True})
+            elif path == "/api/schedules/add":
+                task = data.get("task")
+                if not isinstance(task, str) or not task.strip():
+                    self.send_error_json(400, "empty task"); return
                 try:
-                    sem = agent.evaluate_job_semantic(text)
-                    if sem.get("verdict") in ("PASS", "SKIP", "REJECT"):
-                        verdict = sem["verdict"]
-                    note = json.dumps(sem, ensure_ascii=False)
-                except Exception as e:
-                    note = f"模型调用失败（{e}），以上为关键词判定。"
-            con.execute("INSERT INTO jobs(ts,text,verdict,hits,rejects,note) VALUES(?,?,?,?,?,?)",
-                        (int(time.time()), text, verdict, json.dumps(hits, ensure_ascii=False),
-                         json.dumps(rejects, ensure_ascii=False), note))
-            con.commit()
-            self.send_json({"verdict": verdict, "hits": hits, "rejects": rejects, "note": note})
-        elif path == "/api/rules":
-            for key in ("keywords", "hard_reject"):
-                con.execute("INSERT OR REPLACE INTO settings VALUES(?,?)",
-                            (key, json.dumps(data.get(key, []), ensure_ascii=False)))
-            con.commit(); self.send_json({"ok": True})
-        elif path == "/api/memory/add":
-            agent.remember(data.get("note", ""))
-            self.send_json({"ok": True})
-        elif path == "/api/memory/delete":
-            agent.delete_memory(data.get("id")); self.send_json({"ok": True})
-        elif path == "/api/jobs/delete":
-            con.execute("DELETE FROM jobs WHERE id=?", (data.get("id"),)); con.commit(); self.send_json({"ok": True})
-        else:
-            self.send_json({"error": "unknown path"})
-        con.close()
+                    every = max(5, int(data.get("every_min", 5)))
+                except (TypeError, ValueError):
+                    self.send_error_json(400, "bad every_min"); return
+                now = int(time.time())
+                cur = con.execute(
+                    "INSERT INTO schedules(ts,every_min,task,last_run,enabled) VALUES(?,?,?,?,1)",
+                    (now, every, task.strip(), now))
+                con.commit()
+                self.send_json({"ok": True, "id": cur.lastrowid, "every_min": every})
+            elif path == "/api/schedules/pause":
+                try:
+                    sid = int(data.get("id"))
+                    enabled = 1 if int(data.get("enabled")) else 0
+                except (TypeError, ValueError):
+                    self.send_error_json(400, "bad id/enabled"); return
+                cur = con.execute("UPDATE schedules SET enabled=? WHERE id=?", (enabled, sid))
+                con.commit()
+                if not cur.rowcount:
+                    self.send_error_json(404, "no such schedule"); return
+                self.send_json({"ok": True, "id": sid, "enabled": enabled})
+            elif path == "/api/schedules/delete":
+                try:
+                    sid = int(data.get("id"))
+                except (TypeError, ValueError):
+                    self.send_error_json(400, "bad id"); return
+                cur = con.execute("DELETE FROM schedules WHERE id=?", (sid,))
+                con.commit()
+                if not cur.rowcount:
+                    self.send_error_json(404, "no such schedule"); return
+                self.send_json({"ok": True, "deleted": sid})
+            else:
+                self.send_error_json(404, "unknown path")
+        finally:
+            con.close()
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8765)
     args = ap.parse_args()
+    if args.host not in ("127.0.0.1", "localhost", "::1") and not os.environ.get("AGENT_TOKEN", ""):
+        raise SystemExit("AGENT_TOKEN is required when binding to a non-loopback host")
     db().close()
     print(f"岗位筛选 Agent 已启动：http://{args.host}:{args.port}  (Ctrl+C 停止)")
     ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()

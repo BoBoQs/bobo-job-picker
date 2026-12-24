@@ -9,6 +9,10 @@ heartbeat
 memory.jsonl
 trace.jsonl
 usage.json
+usage.json.corrupt
+usage.json.lock
+*.tmp
 usage_log.jsonl
 watchdog.log
+scheduler.log
 workspace/
