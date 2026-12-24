@@ -57,6 +57,20 @@ cp .env.example .env       # 或在聊天页「模型配置」选预设（DeepSe
 
 筛选工具本质是关键词匹配（否定语境按分句判定），语义判断靠模型在循环里补。`shell` 工具不是完整 OS 沙箱，而是 `shell=False` + 命令/路径白名单的受限命令执行；需要完整沙箱时应放到容器里跑。运行依赖 POSIX 进程组/非阻塞管道 API，推荐 Linux / macOS 或 Windows WSL（未在原生 Windows 实机验证）。它是单用途、单用户的最小 agent，没有多 agent 协作；定时任务由 `harness.py` 常驻进程内的后台线程触发（最短 5 分钟，无密钥时不推进 `last_run` 且不建空会话），进程退出即停止。
 
+## 贡献者
+
+<table>
+<tr>
+<td align="center" width="140"><img src="https://github.com/BoBoQs.png" width="96" height="96" alt="BoBoQs"/><br/><b>BoBoQs</b><br/>主导与验收</td>
+<td align="center" width="140"><img src="assets/avatars/zili.svg" width="96" height="96" alt="紫黎"/><br/><b>紫黎（Muse）</b><br/>调度与发布</td>
+<td align="center" width="140"><img src="assets/avatars/helium.svg" width="96" height="96" alt="Helium"/><br/><b>Helium（Gemini）</b><br/>审计与定标</td>
+<td align="center" width="140"><img src="assets/avatars/deepseek.svg" width="96" height="96" alt="DeepSeek"/><br/><b>DeepSeek V4.1 Flash</b><br/>施工</td>
+<td align="center" width="140"><img src="assets/avatars/neon.svg" width="96" height="96" alt="Neon"/><br/><b>Neon（Gemini）</b><br/>审查与设计</td>
+</tr>
+</table>
+
+详见 [CONTRIBUTORS.md](CONTRIBUTORS.md)。代码由 AI 模型生成，架构、规则与验收由 BoBoQs 主导。
+
 ## License
 
 MIT
