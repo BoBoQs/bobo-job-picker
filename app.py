@@ -11,7 +11,7 @@ keyword screening still works; with a key the agent gives a semantic verdict.
 Set AGENT_TOKEN to require X-Agent-Token on every /api/* request; the page has
 a token field and sends it automatically. Non-loopback hosts require a token.
 """
-import argparse, hmac, json, os, sqlite3, time
+import argparse, hmac, json, os, socket, sqlite3, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
@@ -19,10 +19,12 @@ from urllib.parse import urlparse
 import main as agent
 
 DB = Path(__file__).parent / "agent.db"
+ALLOWED_HOSTS = set()
 
 def db():
     con = sqlite3.connect(DB, timeout=10)
     con.row_factory = sqlite3.Row
+    con.execute("PRAGMA journal_mode=WAL")
     con.executescript("""
     CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
     CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, ts INTEGER, text TEXT,
@@ -34,7 +36,41 @@ def db():
     for key, default in (("keywords", agent.KEYWORDS), ("hard_reject", agent.HARD_REJECT)):
         con.execute("INSERT OR IGNORE INTO settings VALUES(?,?)", (key, json.dumps(default, ensure_ascii=False)))
     con.commit()
+    agent._ensure_memory_schema(con)
     return con
+
+def _allowed_host_names():
+    hosts = {"127.0.0.1", "localhost", "::1"}
+    hosts.update(h.strip().lower() for h in
+                 os.environ.get("AGENT_ALLOWED_HOSTS", "").split(",") if h.strip())
+    hosts.update(h.strip().lower() for h in ALLOWED_HOSTS if h)
+    return hosts
+
+def _host_name(header):
+    try:
+        parsed = urlparse("//" + (header or "").strip())
+        return (parsed.hostname or "").lower()
+    except Exception:
+        return ""
+
+def _host_allowed(header):
+    name = _host_name(header)
+    return bool(name) and name in _allowed_host_names()
+
+def _request_origin_allowed(handler):
+    host_header = handler.headers.get("Host", "")
+    if not _host_allowed(host_header):
+        return False
+    origin = handler.headers.get("Origin", "")
+    if origin:
+        op = urlparse(origin)
+        if op.scheme not in ("http", "https"):
+            return False
+        if op.netloc.lower() != host_header.strip().lower():
+            return False
+        if not _host_allowed(op.netloc):
+            return False
+    return True
 
 def get_list(con, key):
     row = con.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
@@ -85,7 +121,7 @@ small{color:#888} .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 <script>
 const $=id=>document.getElementById(id);const esc=t=>String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const tokEl=$('token');tokEl.value=localStorage.getItem('agentToken')||'';
-tokEl.onchange=()=>{localStorage.setItem('agentToken',tokEl.value.trim());load().catch(()=>{});};
+tokEl.onchange=()=>{localStorage.setItem('agentToken',tokEl.value.trim());load().catch(e=>{$('mode').textContent='加载失败：'+e.message+'（请检查访问令牌）';});};
 async function api(path,body){const r=await fetch(path,{method:body?'POST':'GET',
  headers:{'Content-Type':'application/json','X-Agent-Token':localStorage.getItem('agentToken')||''},
  body:body?JSON.stringify(body):undefined});let j={};try{j=await r.json();}catch(e){}
@@ -127,10 +163,25 @@ load().catch(e=>{$('mode').textContent='加载失败：'+e.message+'（请检查
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
+    def setup(self):
+        super().setup()
+        try:
+            self.connection.settimeout(15)
+        except OSError:
+            pass
+    def open_db(self):
+        return db()
     def send_body(self, body, ctype, status=200):
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+                         "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                         "connect-src 'self'; base-uri 'none'; frame-ancestors 'none'")
         self.end_headers()
         if getattr(self, "command", "") != "HEAD":
             self.wfile.write(body)
@@ -155,18 +206,23 @@ class Handler(BaseHTTPRequestHandler):
         if length > 200000:
             self.send_error_json(413, "body too large"); return None
         try:
-            data = json.loads(self.rfile.read(length) or b"{}")
+            raw = self.rfile.read(length) or b"{}"
+            data = json.loads(raw)
             if not isinstance(data, dict):
                 raise ValueError("body must be a JSON object")
+        except socket.timeout:
+            self.send_error_json(408, "request timeout"); return None
         except Exception:
             self.send_error_json(400, "bad json"); return None
         return data
     def do_GET(self):
         path = urlparse(self.path).path
+        if path.startswith("/api/") and not _request_origin_allowed(self):
+            self.send_error_json(403, "forbidden host/origin"); return
         if path.startswith("/api/") and not self._auth_ok():
             self.send_error_json(401, "unauthorized"); return
         if path == "/api/state":
-            con = db()
+            con = self.open_db()
             try:
                 self.send_json({
                     "hasKey": bool(agent.KEY),
@@ -187,16 +243,15 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._auth_ok():
             self.send_error_json(401, "unauthorized"); return
-        origin = self.headers.get("Origin", "")
-        if origin and urlparse(origin).netloc != self.headers.get("Host", ""):
-            self.send_error_json(403, "cross-origin rejected"); return
+        if not _request_origin_allowed(self):
+            self.send_error_json(403, "forbidden host/origin"); return
         data = getattr(self, "_data", None)
         if data is None:
             data = self._read_json_body()
             if data is None:
                 return
         path = urlparse(self.path).path
-        con = db()
+        con = self.open_db()
         try:
             if path == "/api/evaluate":
                 raw_text = data.get("text")
@@ -224,6 +279,8 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     r = agent.evaluate_job(text, kw, rej)
                     verdict, hits, rejects = r["verdict"], r["hits"], r["rejects"]
+                    if data.get("useLlm") and not agent.KEY:
+                        note = "未配置模型密钥，以上为关键词判定。"
                 con.execute("INSERT INTO jobs(ts,text,verdict,hits,rejects,note) VALUES(?,?,?,?,?,?)",
                             (int(time.time()), text, verdict,
                              json.dumps(hits, ensure_ascii=False),
@@ -256,7 +313,9 @@ class Handler(BaseHTTPRequestHandler):
                 try: jid = int(data.get("id"))
                 except (TypeError, ValueError):
                     self.send_error_json(400, "bad id"); return
-                con.execute("DELETE FROM jobs WHERE id=?", (jid,)); con.commit()
+                cur = con.execute("DELETE FROM jobs WHERE id=?", (jid,)); con.commit()
+                if not cur.rowcount:
+                    self.send_error_json(404, "no such job"); return
                 self.send_json({"ok": True})
             elif path == "/api/schedules/add":
                 task = data.get("task")
@@ -305,6 +364,8 @@ if __name__ == "__main__":
     args = ap.parse_args()
     if args.host not in ("127.0.0.1", "localhost", "::1") and not os.environ.get("AGENT_TOKEN", ""):
         raise SystemExit("AGENT_TOKEN is required when binding to a non-loopback host")
+    if args.host not in ("0.0.0.0", "::", ""):
+        ALLOWED_HOSTS.add(args.host)
     db().close()
     print(f"岗位筛选 Agent 已启动：http://{args.host}:{args.port}  (Ctrl+C 停止)")
     ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()

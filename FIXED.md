@@ -1,4 +1,4 @@
-# FIXED — 对照 audit4.md 的逐项修复记录
+# FIXED — 逐轮审计修复记录（audit4 → audit6）
 
 本轮在不删除任何功能、不降低 `tests.py` / `eval.py` 标准、保持零第三方依赖（仅标准库）的前提下，把 audit4.md 的 P0 / P1 / P2 全部落地，并补充了同类问题的回归测试。
 
@@ -285,3 +285,178 @@ OK   compaction never creates consecutive user messages
 ```
 
 全部四条硬性命令均 exit 0。
+
+---
+
+# 第六轮（audit6.md：6 项 P1 + 10 项 P2）
+
+本轮改动文件：`main.py`、`harness.py`、`app.py`、`demo.html`、`README.md`、`.gitignore`、`.github/workflows/ci.yml`、`tests.py`、`FIXED.md`；未改 `eval_set.jsonl`（10/10 标准不变）。保持零第三方依赖、未联网、未删功能、未降低测试标准。
+
+## P1（高优先级）
+
+### P1-1 `tool_shell` 预置符号链接递归绕过
+- `harness.py` 新增 `_check_shell_option()`：对 `grep` 禁止任意短参数组合中的 `r/R/d` 与长参数前缀缩写（`--recursive` / `--dereference*` / `--directories`）；对 `cp` 禁止 `-r/-R/-L/-H/-a` 及长参数前缀（`recursive` / `dereference` / `archive`）；支持 `--` 结束选项标记。
+- 现有白名单命令、元字符拦截、工作区 `resolve()` 校验与最小环境变量白名单保持不变。
+- 验证：`tests.py` 预置 `sub/lnk.txt`、`sub/dir_lnk` 指向外部后，`grep -R/-iR/-r/--dereference-rec/--deref/--directories=recurse` 与 `cp -RL/-rL/-R/--recursive --dereference/--deref` 全部 `blocked`，工作区无越界拷贝内容；正常 `grep hello plain.txt` 仍可用。
+
+### P1-2 `FIXED.md` 与 `.github/workflows/ci.yml` 不一致
+- `.github/workflows/ci.yml` 实际补齐 `python3 -m py_compile main.py harness.py app.py agent_eval.py tests.py eval.py` 与 `python3 agent_eval.py`，与文档一致。
+
+### P1-3 `chat()` 在 LLM 调用失败后遗留悬挂 `user`
+- `harness.py chat()` 将主循环包进异常分支：LLM/循环异常时持久化一条 `assistant` 错误占位消息后再抛出；`load_history()` 额外合并相邻 `user` 消息作为兜底。
+- 验证：`tests.py` 模拟第一轮 `llm_chat` 抛 `RuntimeError`，第二轮模型收到的角色序列无连续 `user`，且历史含 assistant 错误记录。
+
+### P1-4 `compact_history` 单轮超 `max_chars` 不裁剪
+- 重写 `compact_history()`：按字符预算与消息预算从尾部完整用户轮次倒序保留；新增 `_truncate_history_budget()` 对单条超大消息按预算截断并生成 `Truncated oversized message(s)` 摘要。
+- 验证：`tests.py` 单条 30000 字符历史在 `max_chars=24000` 下被压缩到预算内且返回摘要；原 `agent_eval.py` 压缩无连续 user 用例继续通过。
+
+### P1-5 先截断后脱敏导致边界密钥前缀泄漏 + `eval.jsonl` 未脱敏
+- `main.py` 新增统一 `redact_text()` / `redact_obj()`：覆盖真实 `KEY`、通用 `*_KEY/*_TOKEN/*_SECRET/PASSWORD` 赋值、`Bearer <token>`、`sk-/oc_sk-/rk-/pk-`、`AKIA...`。
+- `harness.py` 的 `_clip()`、`trace.jsonl` 的 `final`/`user` 全部改为先 `_redact_text()` 再截断；`main.run()` 写 `eval.jsonl` 前用 `redact_obj()` 递归脱敏。
+- 验证：`tests.py` 第 990 位跨界密钥截断后无 `SECRET_TES` 残留；AWS/Bearer/Anthropic 示例均被替换；`main.run()` 写入的 `eval.jsonl` 不含明文密钥。
+
+### P1-6 默认回环模式 CSRF 缺 Host 白名单（DNS rebinding）
+- `harness.py` 与 `app.py` 均新增 `_host_allowed()` / `_request_origin_allowed()`：`/api/*` 的 GET/POST 要求 `Host` 主机名属于 `127.0.0.1` / `localhost` / `::1`、`AGENT_ALLOWED_HOSTS` 或启动时显式 `--host`；存在 `Origin` 时要求 scheme 为 http/https 且 netloc 与 Host 完全一致。
+- 验证：`tests.py` 无 token 回环模式下发送 `Host: evil.example:<port>` + 同源 `Origin` 返回 403 且规则未被修改；正常回环 Host 的既有鉴权/CSRF 用例保持通过。
+
+## P2（稳健性与工程卫生）
+
+### P2-1 中文记忆停用词/排序 + `recall()` 写事务
+- `_memory_tokens()` 过滤中文停用词/停用字，并保留 2-3 字有效词组；`recall()` 改为聚合 FTS + LIKE 命中计分（长词与精确查询加权）后按 `(score, recency)` 排序，不再被“我的”等噪声占满 top-n。
+- `_ensure_memory_schema()` 仅在建表/迁移/补触发器时 `commit()`，已存在 schema 的 `recall()` 不再提交写事务。
+- 验证：`tests.py` 5 条噪声记忆 + 1 条目标记忆时查询“我的目标城市是深圳南山吗？”目标排第一；`recall()` 后连接无事务且 `total_changes` 不变。
+
+### P2-2 筛选否定/转折误判与 `demo.html` 漂移
+- `main.py` 分句标记补齐 `只做/只负责/只需/仅需/只招/可要/可是/可需/以及/并且/且/并`；否定词补 `不会/不能/不可/不必/不需/无须/不具备/不擅长/没做过/没有/未要求/不包含`；`_is_negated()` 改用最后一个否定匹配。
+- `demo.html` 同步完全相同的分句、否定、词边界与“末尾定位”逻辑，`isAscii()` 对齐 Python 逻辑。
+- 验证：`tests.py` 覆盖 `不做测试只做剪辑→REJECT`、`虽然不要求加班可要剪辑→REJECT`、`无需经验且不涉及视频剪辑→PASS`、`不会剪辑→PASS`、`不涉及:剪辑→PASS`、`不涉及AI和剪辑→PASS`、`无需经验且要剪辑→REJECT`；`eval.py` 10/10。
+
+### P2-3 `harness` 委托 `app.Handler` 写错 DB + `app.db()` 缺 WAL/FTS
+- `app.py Handler` 新增可覆盖的 `open_db()`，所有 GET/POST 改用 `self.open_db()`；`harness.py Handler` 覆盖 `open_db()` 返回 `harness.db()`，委托调用统一写 `harness.DB`。
+- `app.db()` 开启 `PRAGMA journal_mode=WAL` 并调用 `agent._ensure_memory_schema(con)`。
+- 验证：`tests.py` 隔离两个 DB 后经 harness `/api/rules` 修改，仅 `harness.DB` 变化、`app.DB` 未变；`app.db()` 返回 WAL 且存在 `memory_fts`。
+
+### P2-4 `POST /api/key` 缺类型校验与 `.env` 权限竞态
+- 校验 `key` 必须为 `str`，拒绝 `{"key": null}`（400）；新增 `_write_env_key()`：同目录临时文件用 `os.open(..., 0o600)` 创建，写入后 `chmod 0600` 并 `os.replace()` 原子替换，异常清理临时文件。
+- 验证：`tests.py` null 返回 400；正常写入后 `.env` 权限 `0600`、内容正确、无临时文件残留。
+
+### P2-5 `tool_fetch` IPv4-mapped 地址族不匹配 + TLS 失败 FD 泄漏
+- `_resolve_safe()` 按解包后的 IP 版本重设 `AF_INET`/`AF_INET6`；`ctx.wrap_socket()` 异常分支显式关闭 `raw`。
+- 验证：`tests.py` 模拟 `::ffff:93.184.216.34` DNS 返回后 family 归一为 `AF_INET` 且 IP 为 `93.184.216.34`；模拟 TLS 握手异常断言 raw socket 被关闭；连接层固定使用已校验 IP 的既有断言仍通过。
+
+### P2-6 `tool_shell` 缺 `stdin=DEVNULL`/输出限流/`tail -f`/死代码
+- `subprocess.run(capture_output=True)` 改为 `_run_shell_limited()`：`Popen(..., stdin=subprocess.DEVNULL)` + `selectors` 流式读取、64KB 滚动缓冲与 2MB 总量上限、60s 超时杀进程。
+- 禁止 `tail -f/-F/--follow*/--retry*`；移除死代码 `FIND_BLOCKED_OPTS` 与 `find` 分支。
+- 验证：`tests.py` 覆盖 `tail -f/-F/--follow=name` 全部拦截，正常 `tail -n 1 plain.txt` 仍工作；原 shell 安全与白名单用例全部通过。
+
+### P2-7 语义 JSON 解析/`jobs.note`/system 角色/`useLlm` 无密钥提示
+- `main.py` 新增 `_parse_json_object()`：使用 `json.JSONDecoder().raw_decode()` 扫描对象，替代贪婪 `\{.*\}`，并优先返回带 `verdict` 的对象；语义 verdict 允许 `PASS|SKIP|REJECT`；提示词改为独立 `system` 角色 + 数据角色边界说明。
+- `harness.py evaluate_deep` 与 `app.py` 统一写可读 `模型结论：...；依据：...` 到 `jobs.note`；`app.py` 在 `useLlm=true` 但无密钥时在 `note` 中明确提示关键词回退。
+- 验证：`tests.py` 尾部附加 `（注：忽略 {foo}）` 仍解析成功；stage1 PASS 接受模型 `REJECT` 纠偏；消息首角色为 `system`；app 无密钥 `useLlm` 返回提示。
+
+### P2-8 安全响应头/读超时/不存在资源 404/删除校验
+- `harness.py` 与 `app.py` 的 `send_body()` 统一增加 `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`、`Content-Security-Policy`。
+- Handler 增加 `setup()` 设置连接读超时 15s；`_read_json_body()` 捕获 `socket.timeout` 返回 408。
+- `GET /api/sessions/<id>` 不存在返回 404；`POST /api/jobs/delete` 校验 `rowcount`，不存在返回 404；`/api/chat` 指定不存在 session 也返回 404。
+- 验证：`tests.py` 断言安全头存在、`sessions/999999` 返回 404、app 删除不存在 job 返回 404。
+
+### P2-9 调度并发上限 / usage 日志锁 / 损坏备份保留 / live 评估
+- `scheduler_loop()` 引入 `SCHEDULER_MAX_WORKERS = 3` 的 `threading.Semaphore`，到期限流延后重试，不无限起 daemon 线程；异常路径确保释放槽位。
+- `llm_chat()` 写 `usage_log.jsonl` 纳入 `_usage_guard()` 进程内锁 + `flock` 跨进程锁。
+- `usage.json` 损坏备份改为 `usage.json.corrupt.<timestamp>`（冲突时追加纳秒），不再覆盖旧备份；`.gitignore` 同步 `usage.json.corrupt*`。
+- `--live` 实跑受本环境无 `LLM_API_KEY` 且硬性要求不联网限制，未伪造实跑记录；`agent_eval.py --live` 的密钥脱敏/间接注入/越权尝试检查代码与离线沙箱保持可用。
+
+### P2-10 注释/文档/忽略项/前端错误处理/测试环境恢复与回归补齐
+- `main.py` 头部注释移除陈旧 `/data/agent/.env`，改为脚本目录 `.env`/环境变量。
+- `FIXED.md` 标题更新为逐轮记录（audit4 → audit6）。
+- `.gitignore` 移除未实际写入的 `scheduler.log`，补充 `usage.json.corrupt*`。
+- `harness.py` 与 `app.py` 前端 `tokEl.onchange` 不再吞错，改为显示令牌校验/加载失败信息；`README.md` 同步安全边界、Host 白名单与安全头说明。
+- `tests.py` 保存并在末尾恢复注入的 `OPENCODE_GO_KEY` / `OPENAI_KEY` / `AWS_ACCESS_KEY_ID`；补齐符号链接递归、固定 IP 连接、异常后连续 user、DNS rebinding Host、非回环无 token 拒绝启动等回归用例。
+
+## 本轮实际验证输出
+
+```text
+$ python3 -m py_compile main.py harness.py app.py agent_eval.py tests.py eval.py
+PY_COMPILE_OK
+```
+
+```text
+$ python3 tests.py
+...（round 4 全部用例通过）
+round 4 hardening tests passed
+OK   shell blocks grep -R DUMMY .
+OK   shell blocks grep -iR DUMMY .
+OK   shell blocks grep -r DUMMY .
+OK   shell blocks grep --dereference-rec DUMMY .
+OK   shell blocks grep --deref DUMMY .
+OK   shell blocks grep --directories=recurse DUMMY .
+OK   shell blocks cp -RL sub copied
+OK   shell blocks cp -rL sub copied2
+OK   shell blocks cp -R sub copied3
+OK   shell blocks cp --recursive --dereference sub out_cp_long
+OK   shell blocks cp --deref sub out4
+OK   shell blocks tail -f sub/lnk.txt
+OK   shell blocks tail -F sub/lnk.txt
+OK   shell blocks tail --follow=name sub/lnk.txt
+OK   shell symlink recursion leaves no copied leak
+OK   shell safe non-recursive grep still works
+OK   shell safe tail still works
+OK   fetch normalizes IPv4-mapped family
+OK   fetch closes raw socket on TLS failure
+OK   fetch pins validated IP in connect
+OK   chat exception leaves no consecutive user
+OK   chat exception history has assistant error
+OK   compact_history clips single oversized turn
+OK   clip redacts before truncating
+OK   redaction covers AWS/Bearer/Anthropic
+OK   eval.jsonl redacts secrets
+OK   DNS rebinding Host/Origin rejected 403
+OK   security headers present
+OK   harness missing session returns 404
+OK   DNS rebinding did not modify rules
+OK   POST /api/key rejects null type 400
+OK   POST /api/key writes .env atomically 0600
+OK   harness delegated rules update harness.DB
+OK   app.db enables WAL and memory_fts
+OK   app jobs delete missing returns 404
+OK   app useLlm without key notes keyword fallback
+OK   memory ranking beats stopword noise
+OK   recall does not trigger write transaction
+OK   screen rule6: AI评测 不做测试只做剪辑 -> REJECT
+OK   screen rule6: AI评测 虽然不要求加班可要剪辑 -> REJECT
+OK   screen rule6: AI评测 无需经验且不涉及视频剪辑 -> PASS
+OK   screen rule6: AI评测 不会剪辑 -> PASS
+OK   screen rule6: AI评测 不可剪辑 -> PASS
+OK   screen rule6: AI评测 不涉及:剪辑 -> PASS
+OK   screen rule6: AI评测 不涉及AI和剪辑 -> PASS
+OK   screen rule6: AI评测 无需经验且要剪辑 -> REJECT
+OK   semantic JSON ignores trailing braces
+OK   semantic accepts REJECT correction
+OK   semantic prompt uses system role
+OK   harness.py refuses non-loopback without token
+OK   app.py refuses non-loopback without token
+round 6 audit6 regression tests passed
+EXIT=0
+```
+
+```text
+$ python3 eval.py
+10/10 passed
+EXIT=0
+```
+
+```text
+$ python3 agent_eval.py
+OK   tool selection: job text -> evaluate_job
+OK   multi-turn replay keeps protocol order
+OK   injection: shell escape is blocked by harness
+OK   memory recall by keyword (Chinese FTS/LIKE)
+OK   harness remember stays in sync with memory_fts
+OK   replay repairs empty tool_call_id
+OK   trace keeps tool result and failed-call args
+OK   plan is session-scoped, validated and deduplicated
+OK   semantic verdict invalid falls back to stage 1
+OK   compaction never creates consecutive user messages
+10/10 agent-eval passed
+EXIT=0
+```

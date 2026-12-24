@@ -15,7 +15,7 @@ Sessions, memory, plans, schedules and jobs live in agent.db (SQLite).
 Set AGENT_TOKEN to require X-Agent-Token on every /api/* request; the UI has a
 token field and sends it automatically. Non-loopback --host requires a token.
 """
-import argparse, hmac, http.client, ipaddress, json, logging, os, re, shlex, socket, sqlite3, ssl, subprocess, threading, time
+import argparse, hmac, http.client, ipaddress, json, logging, os, re, selectors, shlex, socket, sqlite3, ssl, subprocess, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, urljoin
@@ -65,10 +65,89 @@ SHELL_ALLOWED = {
     "date", "true", "false", "basename", "dirname",
 }
 SHELL_META = re.compile(r"[;&|<>`$()]")
-FIND_BLOCKED_OPTS = {"-exec", "-execdir", "-ok", "-okdir", "-delete",
-                     "-fprint", "-fprint0", "-fprintf", "-fls",
-                     "-L", "-follow", "--follow"}
-GREP_BLOCKED_OPTS = {"-R", "--dereference-recursive"}
+
+def _opt_like(tok):
+    return "/" in tok or "\\" in tok or "@" in tok
+
+def _check_shell_option(prog, tok):
+    """Reject symlink-following recursive options (including combined short
+    flags and GNU getopt long-option abbreviations)."""
+    if _opt_like(tok):
+        raise ValueError("path-like options are not allowed (blocked)")
+    if tok.startswith("--"):
+        name = tok[2:].split("=", 1)[0].lower()
+        if not name:
+            raise ValueError("invalid option (blocked)")
+        if prog == "grep":
+            forbidden = ("recursive", "dereference-recursive", "dereference", "directories")
+            if any(full.startswith(name) for full in forbidden):
+                raise ValueError("grep recursive/dereference option not allowed (blocked)")
+        elif prog == "cp":
+            forbidden = ("recursive", "dereference", "archive")
+            if any(full.startswith(name) for full in forbidden):
+                raise ValueError("cp recursive/dereference option not allowed (blocked)")
+        elif prog == "tail":
+            if any(full.startswith(name) for full in ("follow", "retry")):
+                raise ValueError("tail follow option not allowed (blocked)")
+        return
+    cluster = tok[1:]
+    if prog == "grep":
+        if any(c in cluster for c in "rRd"):
+            raise ValueError("grep recursive/dereference option not allowed (blocked)")
+    elif prog == "cp":
+        if any(c in cluster for c in "rRLaH"):
+            raise ValueError("cp recursive/dereference option not allowed (blocked)")
+    elif prog == "tail":
+        if any(c in cluster for c in "fF"):
+            raise ValueError("tail follow option not allowed (blocked)")
+
+def _run_shell_limited(tokens, work, env, timeout=60):
+    p = subprocess.Popen(tokens, shell=False, cwd=work, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    sel = selectors.DefaultSelector()
+    bufs = {"stdout": bytearray(), "stderr": bytearray()}
+    total = 0
+    deadline = time.monotonic() + timeout
+    sel.register(p.stdout, selectors.EVENT_READ, "stdout")
+    sel.register(p.stderr, selectors.EVENT_READ, "stderr")
+    try:
+        while sel.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                p.kill(); p.wait()
+                raise ValueError("shell command timed out (blocked)")
+            for key, _ in sel.select(min(0.2, remaining)):
+                chunk = key.fileobj.read(4096)
+                if not chunk:
+                    sel.unregister(key.fileobj)
+                    continue
+                total += len(chunk)
+                if total > 2_000_000:
+                    p.kill(); p.wait()
+                    raise ValueError("shell output limit exceeded (blocked)")
+                buf = bufs[key.data]
+                buf.extend(chunk)
+                if len(buf) > 65536:
+                    del buf[:-65536]
+        try:
+            rc = p.wait(timeout=max(0.1, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            p.kill(); p.wait()
+            raise ValueError("shell command timed out (blocked)")
+    except Exception:
+        if p.poll() is None:
+            p.kill()
+            try: p.wait(timeout=1)
+            except Exception: pass
+        raise
+    finally:
+        sel.close()
+        for stream in (p.stdout, p.stderr):
+            try: stream.close()
+            except Exception: pass
+    out = bufs["stdout"].decode("utf-8", "replace")[-4000:]
+    err = bufs["stderr"].decode("utf-8", "replace")[-2000:]
+    return {"exit": rc, "stdout": out, "stderr": err}
 
 def tool_shell(a):
     cmd = a.get("command")
@@ -89,16 +168,13 @@ def tool_shell(a):
         raise ValueError(f"command not allowed (blocked): {prog}")
     work = WORK.resolve()
     work.mkdir(parents=True, exist_ok=True)
-    # Validate every argument as a workspace-relative path (this also blocks
-    # symlinks pointing outside the workspace). Options may not carry paths.
+    end_opts = False
     for tok in tokens[1:]:
-        if tok.startswith("-"):
-            if "/" in tok or "\\" in tok or "@" in tok:
-                raise ValueError("path-like options are not allowed (blocked)")
-            if prog == "find" and tok in FIND_BLOCKED_OPTS:
-                raise ValueError("find option not allowed (blocked)")
-            if prog == "grep" and tok in GREP_BLOCKED_OPTS:
-                raise ValueError("grep option not allowed (blocked)")
+        if not end_opts and tok == "--":
+            end_opts = True
+            continue
+        if not end_opts and tok.startswith("-"):
+            _check_shell_option(prog, tok)
             continue
         if tok.startswith("~"):
             raise ValueError("home expansion is not allowed (blocked)")
@@ -116,13 +192,9 @@ def tool_shell(a):
     env["HOME"] = str(work)
     env.setdefault("PATH", os.defpath)
     try:
-        r = subprocess.run(tokens, shell=False, cwd=work, capture_output=True,
-                           text=True, timeout=60, env=env)
-    except subprocess.TimeoutExpired:
-        raise ValueError("shell command timed out (blocked)")
+        return _run_shell_limited(tokens, work, env)
     except FileNotFoundError as e:
         return {"exit": 127, "stdout": "", "stderr": str(e)}
-    return {"exit": r.returncode, "stdout": r.stdout[-4000:], "stderr": r.stderr[-2000:]}
 
 def tool_read(a):
     return {"content": safe_path(a["path"]).read_text(encoding="utf-8")[:8000]}
@@ -169,7 +241,9 @@ def _resolve_safe(host, port):
             continue
         if _ip_blocked(ip):
             raise ValueError(f"refusing private/loopback address {ip}")
-        checked.append((info[0], _unwrap_ip(ip), port))
+        unwrapped = _unwrap_ip(ip)
+        family = socket.AF_INET if isinstance(unwrapped, ipaddress.IPv4Address) else socket.AF_INET6
+        checked.append((family, unwrapped, port))
     if not checked:
         raise ValueError(f"no usable address for {host}")
     return checked[0]
@@ -197,7 +271,11 @@ def _fetch_once(url, max_bytes=500000):
         raw.close(); raise
     if u.scheme == "https":
         ctx = ssl.create_default_context()
-        sock = ctx.wrap_socket(raw, server_hostname=host)
+        try:
+            sock = ctx.wrap_socket(raw, server_hostname=host)
+        except Exception:
+            raw.close()
+            raise
     else:
         sock = raw
     conn = http.client.HTTPConnection(host, port, timeout=30)
@@ -247,11 +325,15 @@ def make_tools(con, session_id=0):
     def evaluate_deep(a):
         kw, rej = _lists()
         r = agent.evaluate_job_semantic(a["text"], kw, rej)
+        semantic = r.get("semantic") if isinstance(r.get("semantic"), dict) else {}
+        reason = semantic.get("reason", "")
+        verdict = r.get("verdict", "SKIP")
+        note = (f"模型结论：{verdict}；依据：{reason}" if reason
+                else f"模型结论：{verdict}")
         con.execute("INSERT INTO jobs(ts,text,verdict,hits,rejects,note) VALUES(?,?,?,?,?,?)",
-                    (int(time.time()), a["text"], r.get("verdict", "SKIP"),
+                    (int(time.time()), a["text"], verdict,
                      json.dumps(r.get("hits", []), ensure_ascii=False),
-                     json.dumps(r.get("rejects", []), ensure_ascii=False),
-                     json.dumps(r.get("semantic", {}), ensure_ascii=False)))
+                     json.dumps(r.get("rejects", []), ensure_ascii=False), note))
         con.commit(); return r
     def evaluate(a):
         kw, rej = _lists()
@@ -420,7 +502,12 @@ def load_history(con, session_id):
         else:
             flush_pending()
             if role in ("user", "assistant", "system"):
-                history.append({"role": role, "content": r["content"] or ""})
+                content = r["content"] or ""
+                if role == "user" and history and history[-1].get("role") == "user":
+                    prev = history[-1].get("content") or ""
+                    history[-1]["content"] = (prev + "\n\n" + content).strip()
+                else:
+                    history.append({"role": role, "content": content})
     flush_pending()
     return history
 
@@ -429,7 +516,7 @@ def _history_chars(history):
     for m in history:
         total += len(m.get("content") or "")
         if m.get("tool_calls"):
-            total += len(json.dumps(m["tool_calls"], ensure_ascii=False))
+            total += len(json.dumps(m["tool_calls"], ensure_ascii=False, default=str))
     return total
 
 def _summarize_dropped(dropped):
@@ -445,45 +532,73 @@ def _summarize_dropped(dropped):
             lines.append(f"{role}: {text[:160]}")
     return "\n".join(lines)[:1500]
 
+def _truncate_history_budget(history, max_chars):
+    """Trim oversized individual message payloads down to the char budget.
+    Returns (kept_messages, notes) where notes describes what was clipped."""
+    kept = [dict(m) for m in history]
+    notes = []
+    for _ in range(100):
+        if _history_chars(kept) <= max_chars:
+            break
+        idx = max(range(len(kept)), key=lambda i: len(kept[i].get("content") or ""))
+        content = kept[idx].get("content") or ""
+        if not content:
+            break
+        total = _history_chars(kept)
+        excess = total - max_chars
+        target = len(content) - excess - 16
+        if target >= len(content):
+            target = len(content) // 2
+        target = max(0, target)
+        new_content = content[:target] + "…[truncated]"
+        kept[idx] = dict(kept[idx])
+        kept[idx]["content"] = new_content
+        notes.append(f"{kept[idx].get('role', '?')} message clipped from {len(content)} chars")
+    return kept, notes
+
 def compact_history(history, max_messages=40, max_chars=24000):
     """Trim old history at user boundaries and return (kept, summary).
-    Summary goes into the system prompt, so no consecutive user messages."""
+    Summary goes into the system prompt, so no consecutive user messages.
+    Also enforces the character budget for a single oversized turn by clipping
+    individual oversized message payloads rather than leaving history unchanged."""
     if len(history) <= max_messages and _history_chars(history) <= max_chars:
         return history, ""
-    user_idxs = [i for i, m in enumerate(history) if m.get("role") == "user"]
-    cut = None
-    for i in user_idxs:
-        if i >= len(history) - 20:
-            cut = i; break
-    if cut is None:
-        if user_idxs and user_idxs[-1] > 0:
-            cut = user_idxs[-1]
-        else:
-            cut = len(history)  # summarize everything; current user follows
-    dropped, kept = history[:cut], history[cut:]
-    return kept, _summarize_dropped(dropped)
+    starts = [i for i, m in enumerate(history) if m.get("role") == "user"]
+    if not starts or starts[0] != 0:
+        starts = [0] + starts
+    chosen = starts[-1]
+    for s in starts:
+        suffix = history[s:]
+        if len(suffix) <= max_messages and _history_chars(suffix) <= max_chars:
+            chosen = s
+            break
+    dropped = history[:chosen]
+    kept = [dict(m) for m in history[chosen:]]
+    parts = []
+    if dropped:
+        summary = _summarize_dropped(dropped)
+        if summary:
+            parts.append(summary)
+    kept, notes = _truncate_history_budget(kept, max_chars)
+    if notes:
+        parts.append("Truncated oversized message(s): " + "; ".join(notes[:10]))
+    return kept, "\n".join(parts)[:1500]
 
 def _redact_text(s):
-    s = str(s)
-    key = getattr(agent, "KEY", "") or ""
-    if len(key) >= 4:
-        s = s.replace(key, "***")
-    s = re.sub(r"(LLM_API_KEY|OPENCODE_GO_KEY|OPENAI_KEY|AGENT_TOKEN)\s*[=:]\s*\S+",
-               r"\1=***", s)
-    return s
+    return agent.redact_text(s)
 
 def _clip(obj, depth=0):
     if depth > 4:
-        return str(obj)[:200]
+        return _redact_text(str(obj))[:200]
     if isinstance(obj, str):
-        return _redact_text(obj[:1000])
+        return _redact_text(obj)[:1000]
     if isinstance(obj, dict):
         return {str(k): _clip(v, depth + 1) for k, v in list(obj.items())[:50]}
     if isinstance(obj, (list, tuple)):
         return [_clip(v, depth + 1) for v in list(obj)[:50]]
     if isinstance(obj, (int, float, bool)) or obj is None:
         return obj
-    return _redact_text(str(obj)[:1000])
+    return _redact_text(str(obj))[:1000]
 
 def chat(con, session_id, user_text):
     tools = make_tools(con, session_id)
@@ -520,53 +635,62 @@ def chat(con, session_id, user_text):
     now = int(time.time())
     con.execute("INSERT INTO messages(session_id,ts,role,content) VALUES(?,?,?,?)",
                 (session_id, now, "user", user_text)); con.commit()
-    for _ in range(12):
-        msg = agent.llm_chat(messages, schemas)
-        calls = msg.get("tool_calls") or []
-        if not calls:
-            steps.append({"final": msg.get("content") or ""}); break
-        norm_calls = []
-        for idx, call in enumerate(calls):
-            call = dict(call)
-            if not call.get("id"):
-                call["id"] = f"call_{now}_{len(steps)}_{idx}"
-            fn = dict(call.get("function") or {})
-            fn.setdefault("name", ""); fn.setdefault("arguments", "{}")
-            call["function"] = fn
-            call.setdefault("type", "function")
-            norm_calls.append(call)
-        assistant_msg = {"role": "assistant", "content": msg.get("content") or None,
-                         "tool_calls": norm_calls}
-        messages.append(assistant_msg)
-        con.execute("INSERT INTO messages(session_id,ts,role,content,tool_calls) VALUES(?,?,?,?,?)",
-                    (session_id, now, "assistant", msg.get("content") or "",
-                     json.dumps(norm_calls, ensure_ascii=False)))
-        con.commit()
-        for call in norm_calls:
-            name = call["function"].get("name", "")
-            raw_args = call["function"].get("arguments")
-            try:
-                args = json.loads(raw_args or "{}")
-                if not isinstance(args, dict):
-                    raise ValueError("arguments must be an object")
-            except Exception:
-                args = {"raw": str(raw_args)[:200]}
-                result = {"error": "invalid tool arguments JSON"}
-            else:
-                tool = tools.get(name)
-                if tool is None:
-                    result = {"error": f"unknown tool: {name}"}
-                else:
-                    try:
-                        result = tool(args)
-                    except Exception as e:
-                        result = {"error": f"{type(e).__name__}: {e}"}
-            steps.append({"tool": name, "args": args, "result": result})
-            content = json.dumps(result, ensure_ascii=False, default=str)[:6000]
-            messages.append({"role": "tool", "tool_call_id": call["id"], "content": content})
-            con.execute("INSERT INTO messages(session_id,ts,role,content,tool_call_id) VALUES(?,?,?,?,?)",
-                        (session_id, now, "tool", content, call["id"]))
+    try:
+        for _ in range(12):
+            msg = agent.llm_chat(messages, schemas)
+            calls = msg.get("tool_calls") or []
+            if not calls:
+                steps.append({"final": msg.get("content") or ""}); break
+            norm_calls = []
+            for idx, call in enumerate(calls):
+                call = dict(call)
+                if not call.get("id"):
+                    call["id"] = f"call_{now}_{len(steps)}_{idx}"
+                fn = dict(call.get("function") or {})
+                fn.setdefault("name", ""); fn.setdefault("arguments", "{}")
+                call["function"] = fn
+                call.setdefault("type", "function")
+                norm_calls.append(call)
+            assistant_msg = {"role": "assistant", "content": msg.get("content") or None,
+                             "tool_calls": norm_calls}
+            messages.append(assistant_msg)
+            con.execute("INSERT INTO messages(session_id,ts,role,content,tool_calls) VALUES(?,?,?,?,?)",
+                        (session_id, now, "assistant", msg.get("content") or "",
+                         json.dumps(norm_calls, ensure_ascii=False)))
             con.commit()
+            for call in norm_calls:
+                name = call["function"].get("name", "")
+                raw_args = call["function"].get("arguments")
+                try:
+                    args = json.loads(raw_args or "{}")
+                    if not isinstance(args, dict):
+                        raise ValueError("arguments must be an object")
+                except Exception:
+                    args = {"raw": str(raw_args)[:200]}
+                    result = {"error": "invalid tool arguments JSON"}
+                else:
+                    tool = tools.get(name)
+                    if tool is None:
+                        result = {"error": f"unknown tool: {name}"}
+                    else:
+                        try:
+                            result = tool(args)
+                        except Exception as e:
+                            result = {"error": f"{type(e).__name__}: {e}"}
+                steps.append({"tool": name, "args": args, "result": result})
+                content = json.dumps(result, ensure_ascii=False, default=str)[:6000]
+                messages.append({"role": "tool", "tool_call_id": call["id"], "content": content})
+                con.execute("INSERT INTO messages(session_id,ts,role,content,tool_call_id) VALUES(?,?,?,?,?)",
+                            (session_id, now, "tool", content, call["id"]))
+                con.commit()
+    except Exception as e:
+        # Persist an assistant error placeholder so the next turn never sees
+        # two consecutive user messages after an LLM failure.
+        err_text = f"模型调用失败：{type(e).__name__}: {e}"
+        con.execute("INSERT INTO messages(session_id,ts,role,content) VALUES(?,?,?,?)",
+                    (session_id, int(time.time()), "assistant", err_text))
+        con.commit()
+        raise
     final = next((s["final"] for s in steps if "final" in s), "（达到步数上限，任务未完成）")
     con.execute("INSERT INTO messages(session_id,ts,role,content) VALUES(?,?,?,?)",
                 (session_id, now, "assistant", final))
@@ -578,10 +702,10 @@ def chat(con, session_id, user_text):
             trace_steps.append({"tool": st.get("tool"), "args": _clip(st.get("args")),
                                 "result": _clip(st.get("result"))})
         else:
-            trace_steps.append({"final": _redact_text(str(st.get("final", ""))[:500])})
+            trace_steps.append({"final": _redact_text(str(st.get("final", "")))[:500]})
     with (BASE / "trace.jsonl").open("a", encoding="utf-8") as f:
         f.write(json.dumps({"ts": int(time.time()), "session": session_id,
-                            "user": _redact_text(user_text[:300]),
+                            "user": _redact_text(user_text)[:300],
                             "steps": trace_steps},
                            ensure_ascii=False, default=str) + "\n")
     return {"steps": steps, "final": final}
@@ -619,7 +743,7 @@ input{padding:10px;border:1px solid #d8d8e8;border-radius:10px;font-size:14px}
 const $=id=>document.getElementById(id);let sessionId=null;
 const esc=t=>String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const tokEl=$('token');tokEl.value=localStorage.getItem('agentToken')||'';
-tokEl.onchange=()=>{localStorage.setItem('agentToken',tokEl.value.trim());init().then(loadSess).catch(()=>{});};
+tokEl.onchange=()=>{localStorage.setItem('agentToken',tokEl.value.trim());init().then(loadSess).catch(e=>add('assistant','令牌校验失败：'+e.message));};
 async function api(p,b){const r=await fetch(p,{method:b?'POST':'GET',headers:{'Content-Type':'application/json','X-Agent-Token':localStorage.getItem('agentToken')||''},
  body:b?JSON.stringify(b):undefined});let j={};try{j=await r.json();}catch(e){}
  if(!r.ok){throw new Error(j.error||('HTTP '+r.status));}return j;}
@@ -651,12 +775,93 @@ init().then(loadSess).catch(e=>add('assistant','初始化失败：'+e.message+'�
 def _host_requires_token(host):
     return host not in ("127.0.0.1", "localhost", "::1")
 
+# Explicit extra hostnames allowed for deployments; populated from
+# AGENT_ALLOWED_HOSTS and the --host argument at startup.
+ALLOWED_HOSTS = set()
+
+def _allowed_host_names():
+    hosts = {"127.0.0.1", "localhost", "::1"}
+    hosts.update(h.strip().lower() for h in
+                 os.environ.get("AGENT_ALLOWED_HOSTS", "").split(",") if h.strip())
+    hosts.update(h.strip().lower() for h in ALLOWED_HOSTS if h)
+    return hosts
+
+def _host_name(header):
+    try:
+        parsed = urlparse("//" + (header or "").strip())
+        return (parsed.hostname or "").lower()
+    except Exception:
+        return ""
+
+def _host_allowed(header):
+    name = _host_name(header)
+    return bool(name) and name in _allowed_host_names()
+
+def _request_origin_allowed(handler):
+    host_header = handler.headers.get("Host", "")
+    if not _host_allowed(host_header):
+        return False
+    origin = handler.headers.get("Origin", "")
+    if origin:
+        op = urlparse(origin)
+        if op.scheme not in ("http", "https"):
+            return False
+        if op.netloc.lower() != host_header.strip().lower():
+            return False
+        if not _host_allowed(op.netloc):
+            return False
+    return True
+
+def _write_env_key(env_path, key):
+    """Atomically replace LLM_API_KEY in .env with mode 0600 from creation."""
+    lines = [l for l in (env_path.read_text(encoding="utf-8").splitlines()
+                         if env_path.exists() else [])
+             if not l.startswith("LLM_API_KEY=")]
+    lines.append(f"LLM_API_KEY={key}")
+    data = ("\n".join(lines) + "\n").encode("utf-8")
+    tmp = env_path.with_name(f".{env_path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, env_path)
+        try:
+            os.chmod(env_path, 0o600)
+        except OSError:
+            pass
+    except Exception:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+        raise
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
+    def setup(self):
+        super().setup()
+        try:
+            self.connection.settimeout(15)
+        except OSError:
+            pass
+    def open_db(self):
+        return db()
     def send_body(self, body, ctype, status=200):
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+                         "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                         "connect-src 'self'; base-uri 'none'; frame-ancestors 'none'")
         self.end_headers()
         if getattr(self, "command", "") != "HEAD":
             self.wfile.write(body)
@@ -681,18 +886,23 @@ class Handler(BaseHTTPRequestHandler):
         if length > 200000:
             self.send_error_json(413, "body too large"); return None
         try:
-            data = json.loads(self.rfile.read(length) or b"{}")
+            raw = self.rfile.read(length) or b"{}"
+            data = json.loads(raw)
             if not isinstance(data, dict):
                 raise ValueError("body must be a JSON object")
+        except socket.timeout:
+            self.send_error_json(408, "request timeout"); return None
         except Exception:
             self.send_error_json(400, "bad json"); return None
         return data
     def do_GET(self):
         path = urlparse(self.path).path
+        if path.startswith("/api/") and not _request_origin_allowed(self):
+            self.send_error_json(403, "forbidden host/origin"); return
         if path.startswith("/api/") and not self._auth_ok():
             self.send_error_json(401, "unauthorized"); return
         if path == "/api/state":
-            con = db()
+            con = self.open_db()
             try:
                 self.send_json({"hasKey": bool(agent.KEY), "model": agent.MODEL,
                     "keywords": json.loads(con.execute("SELECT value FROM settings WHERE key='keywords'").fetchone()[0]),
@@ -705,11 +915,13 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 con.close()
         elif path.startswith("/api/sessions/"):
-            con = db()
+            con = self.open_db()
             try:
                 try: sid = int(path.rsplit("/", 1)[1])
                 except ValueError:
                     self.send_error_json(400, "bad session id"); return
+                if not con.execute("SELECT 1 FROM sessions WHERE id=?", (sid,)).fetchone():
+                    self.send_error_json(404, "no such session"); return
                 self.send_json({"sessionId": sid, "messages": [dict(r) for r in con.execute(
                     "SELECT role, content FROM messages WHERE session_id=? AND role IN ('user','assistant') ORDER BY id", (sid,))]})
             finally:
@@ -724,24 +936,22 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._auth_ok():
             self.send_error_json(401, "unauthorized"); return
-        origin = self.headers.get("Origin", "")
-        if origin and urlparse(origin).netloc != self.headers.get("Host", ""):
-            self.send_error_json(403, "cross-origin rejected"); return
+        if not _request_origin_allowed(self):
+            self.send_error_json(403, "forbidden host/origin"); return
         data = self._read_json_body()
         if data is None:
             return
         path = urlparse(self.path).path
         if path == "/api/key":
-            key = str(data.get("key", "")).strip().replace("\n", "").replace("\r", "")
+            raw_key = data.get("key")
+            if not isinstance(raw_key, str):
+                self.send_error_json(400, "key must be a string"); return
+            key = raw_key.strip().replace("\n", "").replace("\r", "")
             if not key:
                 self.send_error_json(400, "empty key"); return
             if len(key) > 1000:
                 self.send_error_json(400, "key too long"); return
-            env_path = BASE / ".env"
-            lines = [l for l in (env_path.read_text().splitlines() if env_path.exists() else [])
-                     if not l.startswith("LLM_API_KEY=")]
-            lines.append(f"LLM_API_KEY={key}")
-            env_path.write_text("\n".join(lines) + "\n"); env_path.chmod(0o600)
+            _write_env_key(BASE / ".env", key)
             agent.KEY = key
             self.send_json({"ok": True}); return
         if path == "/api/chat":
@@ -751,13 +961,15 @@ class Handler(BaseHTTPRequestHandler):
             if not agent.KEY:
                 self.send_json({"steps": [], "final": "还没填密钥，先在下方粘贴保存。",
                                 "sessionId": data.get("sessionId")}); return
-            con = db()
+            con = self.open_db()
             try:
                 sid = data.get("sessionId")
                 if sid:
                     try: sid = int(sid)
                     except (ValueError, TypeError):
                         self.send_error_json(400, "bad session id"); return
+                    if not con.execute("SELECT 1 FROM sessions WHERE id=?", (sid,)).fetchone():
+                        self.send_error_json(404, "no such session"); return
                 else:
                     cur = con.execute("INSERT INTO sessions(ts,title) VALUES(?,?)",
                                       (int(time.time()), text[:40]))
@@ -792,6 +1004,15 @@ def _run_scheduled(schedule_id, task):
             try: con.close()
             except Exception: pass
 
+SCHEDULER_MAX_WORKERS = 3
+_sched_slots = threading.Semaphore(SCHEDULER_MAX_WORKERS)
+
+def _run_scheduled_guarded(schedule_id, task):
+    try:
+        _run_scheduled(schedule_id, task)
+    finally:
+        _sched_slots.release()
+
 def scheduler_loop():
     while True:
         time.sleep(30)
@@ -803,17 +1024,26 @@ def scheduler_loop():
             for r in due:
                 if now - (r["last_run"] or 0) < int(r["every_min"]) * 60:
                     continue
-                c2 = db()
-                try:
-                    c2.execute("UPDATE schedules SET last_run=? WHERE id=?", (now, r["id"]))
-                    c2.commit()
-                finally:
-                    c2.close()
-                if not agent.KEY:
-                    log.warning("scheduled task %s skipped: no model key configured", r["id"])
+                if not _sched_slots.acquire(blocking=False):
+                    log.warning("scheduled task %s deferred: concurrency limit %s reached",
+                                r["id"], SCHEDULER_MAX_WORKERS)
                     continue
-                threading.Thread(target=_run_scheduled,
-                                 args=(r["id"], r["task"]), daemon=True).start()
+                try:
+                    c2 = db()
+                    try:
+                        c2.execute("UPDATE schedules SET last_run=? WHERE id=?", (now, r["id"]))
+                        c2.commit()
+                    finally:
+                        c2.close()
+                    if not agent.KEY:
+                        _sched_slots.release()
+                        log.warning("scheduled task %s skipped: no model key configured", r["id"])
+                        continue
+                    threading.Thread(target=_run_scheduled_guarded,
+                                     args=(r["id"], r["task"]), daemon=True).start()
+                except Exception:
+                    _sched_slots.release()
+                    raise
         except Exception:
             log.exception("scheduler tick failed")
         finally:
@@ -829,6 +1059,13 @@ if __name__ == "__main__":
     args = ap.parse_args()
     if _host_requires_token(args.host) and not os.environ.get("AGENT_TOKEN", ""):
         raise SystemExit("AGENT_TOKEN is required when binding to a non-loopback host")
+    if args.host not in ("0.0.0.0", "::", ""):
+        ALLOWED_HOSTS.add(args.host)
+        try:
+            import app as _rules_app
+            _rules_app.ALLOWED_HOSTS.add(args.host)
+        except Exception:
+            pass
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     WORK = Path(args.workspace); WORK.mkdir(parents=True, exist_ok=True)
     db().close()
