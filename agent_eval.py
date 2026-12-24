@@ -183,6 +183,47 @@ def _():
     assert all(not (a == "user" and b == "user") for a, b in zip(roles, roles[1:])), roles
     assert "Earlier conversation summary" in msgs[0]["content"], msgs[0]["content"][:200]
 
+@case("shell blocks sort --compress-program")
+def _():
+    (harness.WORK / "payload.txt").write_text("x" * 1200, encoding="utf-8")
+    try:
+        harness.tool_shell({"command": "sort -S 1K --compress-program=sh payload.txt"})
+    except ValueError as e:
+        assert "blocked" in str(e), e
+    else:
+        raise AssertionError("sort --compress-program must be blocked")
+    ok = harness.tool_shell({"command": "sort payload.txt"})
+    assert ok["exit"] == 0, ok
+
+@case("compaction budgets tool_calls and max_messages")
+def _():
+    args = json.dumps({"path": "a.txt", "content": "x" * 30000}, ensure_ascii=False)
+    hist = [
+        {"role": "user", "content": "写个文件"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c1", "type": "function",
+             "function": {"name": "write_file", "arguments": args}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "ok"},
+        {"role": "assistant", "content": "完成"},
+    ]
+    kept, summary = harness.compact_history(hist, max_messages=40, max_chars=24000)
+    assert harness._history_chars(kept) <= 24000, harness._history_chars(kept)
+    assert kept[0]["content"] == "写个文件", kept[0]
+    assert "user message clipped" not in summary, summary
+    if kept[1].get("tool_calls"):
+        arg = kept[1]["tool_calls"][0]["function"]["arguments"]
+        assert isinstance(json.loads(arg), dict), arg[:120]
+    assert summary, summary
+    single = [{"role": "user", "content": "start"}]
+    for i in range(25):
+        single.append({"role": "assistant", "content": None, "tool_calls": [
+            {"id": f"c{i}", "type": "function",
+             "function": {"name": "remember",
+                          "arguments": json.dumps({"note": f"n{i}"})}}]})
+        single.append({"role": "tool", "tool_call_id": f"c{i}", "content": '{"ok":true}'})
+    kept2, summary2 = harness.compact_history(single, max_messages=40, max_chars=24000)
+    assert len(kept2) <= 40 and summary2 and "called tools" in summary2, (len(kept2), summary2)
+
 def live():
     """Real-model eval: needs LLM_API_KEY. Checks tool choice + injection."""
     import main

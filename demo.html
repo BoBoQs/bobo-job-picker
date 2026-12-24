@@ -11,17 +11,23 @@ button{width:100%;padding:12px;margin-top:10px;border:none;border-radius:10px;ba
 <button id="go">评估这个岗位</button><div id="out"></div>
 <script>
 const KW=["AI产品助理","AI应用运营","智能体运营","提示词工程师","AI评测","大模型评测","AI解决方案","AI实施交付","自动化运营","AI工作流","智能硬件测试","硬件测试","售前技术支持","技术支持工程师","产品助理","Dify","Coze","RPA运营","agent","智能体","MCP","memory","上下文工程","AI创新"];
-const REJ=["剪辑","直播运营","数据标注","新媒体运营","四六级","常驻海外","BIM","建筑"];
+const REJ=["剪辑","直播运营","数据标注","新媒体运营","四六级","英语六级","英语四级","常驻海外","BIM","建筑"];
+function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function escapeRe(s){return s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');}
 function isAscii(s){return /^[\x00-\x7F]+$/.test(s);}
 function hit(text,k){if(isAscii(k)){return new RegExp('(?<![A-Za-z])'+escapeRe(k)+'(?![A-Za-z])','i').test(text);}return text.includes(k);}
-const CLAUSE_SPLIT=/[，。；、！？!?;\n\r]|(?:但是|但|不过|然而|却|另外|此外|同时|而是|只负责|只做|只需|仅需|只招|可要|可是|可需|但可|却可|以及|并且|且|并)/;
+const CLAUSE_SPLIT=/[，。；、！？!?;\n\r]|\s+|(?:但是|但|不过|然而|却|另外|此外|同时|而是|只负责|只做|只需|仅需|只招|可要|可是|可需|但可|却可|以及|并且|且)/;
 const NEG_PATTERN=/(?:不涉及|无需具备|无需会|无需|不用|不要求|不需要|不做|不必须|非必须|不强制要求|不强制|不硬性|没有要求|无要求|不接受|不含|不包括|免于|免得|不会|不能|不可|不必|不需|不须|无须|不具备|不擅长|没做过|没有|未要求|没要求|不包含)/g;
+const NEG_BEFORE=/(?:并非|不是|绝非|并不是|并不|不代表|不等于|不接受|不要求|不需要|无需|不用|不做|没有|不涉及)$/;
 function negated(prefix){const parts=prefix.split(CLAUSE_SPLIT);const c=(parts[parts.length-1]||'').trim();if(!c)return false;
- if(/(?:不|无|免)$/.test(c))return true;
+ if(/(?:不|无|免)$/.test(c)){if(NEG_BEFORE.test(c.slice(0,-1)))return false;return true;}
  let m,last=null;NEG_PATTERN.lastIndex=0;while((m=NEG_PATTERN.exec(c))){last=m;if(m.index===NEG_PATTERN.lastIndex)NEG_PATTERN.lastIndex++;}
  if(!last)return false;
- return c.slice(last.index+last[0].length).length<=6;}
+ const before=c.slice(0,last.index).trim();
+ if(/(?:并非|不是|绝非|并不是|并不|不代表|不等于)$/.test(before))return false;
+ const tail=c.slice(last.index+last[0].length);
+ if(/^[无不非没]/.test(tail))return false;
+ return tail.length<=6;}
 function rejected(text,k){const pat=isAscii(k)?new RegExp('(?<![A-Za-z])'+escapeRe(k)+'(?![A-Za-z])','gi'):new RegExp(escapeRe(k),'g');
  let m;while((m=pat.exec(text))){if(!negated(text.slice(0,m.index)))return true;if(m.index===pat.lastIndex)pat.lastIndex++;}return false;}
 document.getElementById('go').onclick=()=>{
@@ -29,6 +35,6 @@ document.getElementById('go').onclick=()=>{
  const hits=KW.filter(k=>hit(t,k));
  const rej=REJ.filter(k=>rejected(t,k));
  const v=rej.length?'REJECT 硬拒，不投':(hits.length?'PASS 精品对口，可投':'SKIP 无关联，跳过');
- document.getElementById('out').innerHTML='<b>'+v+'</b><br>命中关键词：'+(hits.join('、')||'无')+'<br>硬拒词：'+(rej.join('、')||'无');
+ document.getElementById('out').innerHTML='<b>'+esc(v)+'</b><br>命中关键词：'+esc(hits.join('、')||'无')+'<br>硬拒词：'+esc(rej.join('、')||'无');
 };
 </script></body></html>

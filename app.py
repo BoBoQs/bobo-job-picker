@@ -3,13 +3,22 @@
 
 Run:  python3 app.py            -> http://127.0.0.1:8765
       python3 app.py --port 9000 --host 0.0.0.0
+      python3 verify.py         -> one-shot self-verification (all gates)
 
 Everything a user can change lives in agent.db (SQLite): screening keywords,
 hard-reject list, memory notes, scheduled tasks and every evaluated job. Edit
 them in the browser; no code or config files to touch. Without an LLM key the
 keyword screening still works; with a key the agent gives a semantic verdict.
-Set AGENT_TOKEN to require X-Agent-Token on every /api/* request; the page has
-a token field and sends it automatically. Non-loopback hosts require a token.
+Memory uses FTS5 external-content triggers for Chinese/English keyword recall
+（记忆 FTS5）.
+The shell tool lives in harness.py (strict per-command option allow-list /
+逐命令选项白名单 inside the workspace; not a full OS sandbox); --live model
+grading is 未实跑 in offline/no-key environments (no network).
+Set AGENT_TOKEN to require X-Agent-Token on every /api/* request (hmac
+compare_digest); the page has a token field and sends it automatically.
+Non-loopback hosts require a non-blank token. Requests with an allow-listed
+loopback Host/same-origin check (Host/Origin -> 403 before token -> 401) are
+enforced by both harness.py and app.py.
 """
 import argparse, hmac, json, os, socket, sqlite3, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -190,7 +199,7 @@ class Handler(BaseHTTPRequestHandler):
     def send_error_json(self, status, msg):
         self.send_json({"error": msg}, status)
     def _auth_ok(self):
-        token = os.environ.get("AGENT_TOKEN", "")
+        token = os.environ.get("AGENT_TOKEN", "").strip()
         if not token:
             return True
         provided = self.headers.get("X-Agent-Token", "")
@@ -238,13 +247,15 @@ class Handler(BaseHTTPRequestHandler):
                 con.close()
         elif path.startswith("/api/"):
             self.send_error_json(404, "unknown path")
-        else:
+        elif path in ("/", "/index.html"):
             self.send_body(PAGE.encode(), "text/html; charset=utf-8")
+        else:
+            self.send_error_json(404, "not found")
     def do_POST(self):
-        if not self._auth_ok():
-            self.send_error_json(401, "unauthorized"); return
         if not _request_origin_allowed(self):
             self.send_error_json(403, "forbidden host/origin"); return
+        if not self._auth_ok():
+            self.send_error_json(401, "unauthorized"); return
         data = getattr(self, "_data", None)
         if data is None:
             data = self._read_json_body()
@@ -275,7 +286,7 @@ class Handler(BaseHTTPRequestHandler):
                     except Exception as e:
                         r = agent.evaluate_job(text, kw, rej)
                         verdict, hits, rejects = r["verdict"], r["hits"], r["rejects"]
-                        note = f"模型调用失败（{e}），以上为关键词判定。"
+                        note = f"模型调用失败（{agent.redact_text(str(e))}），以上为关键词判定。"
                 else:
                     r = agent.evaluate_job(text, kw, rej)
                     verdict, hits, rejects = r["verdict"], r["hits"], r["rejects"]
@@ -308,6 +319,8 @@ class Handler(BaseHTTPRequestHandler):
                 except (TypeError, ValueError):
                     self.send_error_json(400, "bad id"); return
                 res = agent.delete_memory(mid, con=con)
+                if not res.get("found"):
+                    self.send_error_json(404, "no such memory"); return
                 self.send_json({"ok": True, **res})
             elif path == "/api/jobs/delete":
                 try: jid = int(data.get("id"))
@@ -362,7 +375,7 @@ if __name__ == "__main__":
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8765)
     args = ap.parse_args()
-    if args.host not in ("127.0.0.1", "localhost", "::1") and not os.environ.get("AGENT_TOKEN", ""):
+    if args.host not in ("127.0.0.1", "localhost", "::1") and not os.environ.get("AGENT_TOKEN", "").strip():
         raise SystemExit("AGENT_TOKEN is required when binding to a non-loopback host")
     if args.host not in ("0.0.0.0", "::", ""):
         ALLOWED_HOSTS.add(args.host)
