@@ -1457,32 +1457,82 @@ def chat(con, session_id, user_text, _lock_held=False, on_event=None, cancel_eve
     return {"steps": steps, "final": final}
 
 PAGE = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#f6f6f8">
 <title>Agent 聊天窗口</title>
 <style>
-*{box-sizing:border-box}body{font-family:system-ui,sans-serif;margin:0;color:#1c1c28;background:#fafaff;
+:root{--ink:#17171f;--sub:#7a7a88;--line:#e7e7ee;--accent:#6c5ce7;--accent-d:#5847d6;--bg:#f6f6f8;--card:#fff}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;margin:0;color:var(--ink);
+background:radial-gradient(900px 480px at 85% -10%,#e9e5ff 0%,transparent 60%),radial-gradient(700px 420px at -10% 0%,#eef4ff 0%,transparent 55%),var(--bg);
 display:flex;flex-direction:column;height:100dvh}
-header{padding:12px 16px;border-bottom:1px solid #e4e4f2;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-header b{font-size:17px}small{color:#888}
-#log{flex:1;overflow-y:auto;padding:16px;max-width:820px;width:100%;margin:0 auto}
-.msg{margin:10px 0;padding:12px 14px;border-radius:14px;line-height:1.65;white-space:pre-wrap;word-break:break-word}
-.user{background:#6c5ce7;color:#fff;margin-left:15%}
-.assistant{background:#fff;border:1px solid #e4e4f2;margin-right:8%}
-.tool{background:#f1efff;border:1px dashed #c9c2f5;font-size:13px;margin-right:8%}
-footer{padding:12px 16px;border-top:1px solid #e4e4f2;max-width:820px;width:100%;margin:0 auto}
-.row{display:flex;gap:8px}textarea{flex:1;padding:12px;border:1px solid #d8d8e8;border-radius:12px;font-size:15px;resize:none}
-button{padding:10px 18px;border:none;border-radius:12px;background:#6c5ce7;color:#fff;font-size:15px;cursor:pointer}
-button.ghost{background:#eceaff;color:#4433aa;padding:6px 12px;font-size:13px}
-input{padding:10px;border:1px solid #d8d8e8;border-radius:10px;font-size:14px}
+header{position:sticky;top:0;z-index:5;padding:14px 18px 12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;
+background:rgba(250,250,252,.72);backdrop-filter:blur(18px) saturate(1.4);-webkit-backdrop-filter:blur(18px) saturate(1.4);
+border-bottom:1px solid rgba(23,23,31,.06)}
+.brand{display:flex;align-items:center;gap:10px;margin-right:auto;min-width:0}
+.mark{width:34px;height:34px;border-radius:11px;flex:none;display:grid;place-items:center;color:#fff;font-weight:700;font-size:16px;
+background:linear-gradient(145deg,#7d6cf0,#5847d6);box-shadow:0 6px 16px rgba(88,71,214,.35),inset 0 1px 0 rgba(255,255,255,.35)}
+.brand b{font-size:16px;letter-spacing:.2px;display:block;line-height:1.15}
+#mode{color:var(--sub);font-size:12px;display:flex;align-items:center;gap:5px;white-space:nowrap}
+#mode::before{content:"";width:6px;height:6px;border-radius:50%;background:#34c759;box-shadow:0 0 0 3px rgba(52,199,89,.18);flex:none}
+button{font:inherit;cursor:pointer;border:none;transition:transform .15s,background .15s,box-shadow .15s}
+button:active{transform:scale(.97)}
+button.ghost{background:rgba(255,255,255,.85);color:#3d3d4d;padding:7px 13px;font-size:13px;border-radius:999px;
+border:1px solid var(--line);box-shadow:0 1px 3px rgba(23,23,31,.05)}
+button.ghost:hover{border-color:#cfc9f5;color:var(--accent-d)}
+select,input{font:inherit;font-size:13px;color:var(--ink);background:rgba(255,255,255,.85);border:1px solid var(--line);
+border-radius:999px;padding:7px 12px;outline:none;transition:border-color .15s,box-shadow .15s}
+select:focus,input:focus,textarea:focus{border-color:#b7adfa;box-shadow:0 0 0 3px rgba(108,92,231,.14)}
+#sess{max-width:170px}#token{width:132px}
+#log{flex:1;overflow-y:auto;padding:26px 18px 18px;max-width:800px;width:100%;margin:0 auto;scroll-behavior:smooth}
+.empty{text-align:center;padding:9vh 12px 0;animation:rise .5s cubic-bezier(.2,.9,.25,1)}
+.empty h1{font-size:27px;margin:0 0 8px;letter-spacing:.3px}
+.empty p{color:var(--sub);font-size:14px;margin:0 auto 26px;max-width:420px;line-height:1.7}
+.chips{display:flex;flex-wrap:wrap;gap:9px;justify-content:center}
+.chip{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:11px 15px;font-size:13.5px;color:#33333f;
+box-shadow:0 2px 10px rgba(23,23,31,.05);text-align:left}
+.chip:hover{border-color:#cfc9f5;transform:translateY(-1px)}
+.msg{margin:14px 0;padding:13px 16px;border-radius:18px;line-height:1.7;font-size:15px;white-space:pre-wrap;word-break:break-word;
+animation:rise .32s cubic-bezier(.2,.9,.25,1)}
+@keyframes rise{from{opacity:0;transform:translateY(7px)}to{opacity:1;transform:none}}
+.user{background:linear-gradient(145deg,#23232e,#17171f);color:#fff;margin-left:18%;border-bottom-right-radius:6px;
+box-shadow:0 8px 22px rgba(23,23,31,.18)}
+.assistant{background:var(--card);border:1px solid rgba(23,23,31,.05);margin-right:10%;border-bottom-left-radius:6px;
+box-shadow:0 3px 14px rgba(23,23,31,.05)}
+.tool{background:#f0eefc;border:1px solid #ded9fb;color:#4a3f9e;font-size:12.5px;margin-right:10%;
+font-family:ui-monospace,SFMono-Regular,Menlo,monospace;border-radius:13px;padding:10px 13px}
+footer{padding:10px 14px calc(12px + env(safe-area-inset-bottom));max-width:800px;width:100%;margin:0 auto}
+.composer{display:flex;gap:9px;align-items:flex-end;background:rgba(255,255,255,.92);border:1px solid rgba(23,23,31,.07);
+border-radius:24px;padding:8px 8px 8px 18px;box-shadow:0 14px 38px rgba(23,23,31,.11),inset 0 1px 0 #fff;
+backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}
+textarea{flex:1;border:none;outline:none;resize:none;font:inherit;font-size:15px;line-height:1.55;padding:7px 0;background:transparent;max-height:130px}
+textarea::placeholder{color:#a3a3b0}
+#send{flex:none;padding:11px 22px;border-radius:999px;background:linear-gradient(145deg,#7d6cf0,#5847d6);color:#fff;font-size:15px;font-weight:600;
+box-shadow:0 7px 18px rgba(88,71,214,.34)}
+#send:hover{background:linear-gradient(145deg,#6c5ce7,#4c3cc4)}
+#keyBox{display:none;flex-wrap:wrap;gap:8px;margin-bottom:10px;background:rgba(255,255,255,.92);border:1px solid rgba(23,23,31,.07);
+border-radius:20px;padding:13px;box-shadow:0 10px 28px rgba(23,23,31,.08)}
+#keyBox input,#keyBox select{border-radius:11px;padding:9px 12px;font-size:13.5px}
+#saveKey{padding:9px 17px;border-radius:11px;background:var(--ink);color:#fff;font-size:13.5px;font-weight:600}
+.hint{text-align:center;color:#a8a8b5;font-size:11.5px;margin-top:9px}
+@media(max-width:640px){header{padding:11px 13px 10px;gap:6px}.brand{width:100%;margin-bottom:2px}
+#sess{max-width:132px}#token{width:118px}.user{margin-left:9%}.assistant,.tool{margin-right:3%}
+.empty h1{font-size:23px}#log{padding:20px 13px 14px}}
 </style></head><body>
-<header><b>Agent</b><small id="mode"></small>
+<header><div class="brand"><div class="mark">A</div><div><b>Agent</b><small id="mode"></small></div></div>
 <button class="ghost" id="newChat">新会话</button><select id="sess"><option value="">历史会话</option></select>
 <button class="ghost" id="cfgBtn">模型配置</button>
 <button class="ghost" onclick="location.href='/rules'">规则与记忆</button>
-<input id="token" type="password" placeholder="访问令牌(可选)" style="width:150px"></header>
-<div id="log"></div>
-<footer><div id="keyBox" style="display:none;flex-wrap:wrap;margin-bottom:8px" class="row">
-<select id="preset" style="padding:8px;border:1px solid #d8d8e8;border-radius:10px;font-size:13px">
+<input id="token" type="password" placeholder="访问令牌（可选）"></header>
+<div id="log"><div class="empty" id="empty"><h1>派个活试试</h1>
+<p>模型自己决定调工具：评估岗位、读写文件、抓网页、记记忆，过程全程可见。</p>
+<div class="chips">
+<button class="chip" data-fill="在工作区建一个 hello.txt 写上你好，再读回来给我看">建文件再读回来</button>
+<button class="chip" data-fill="/screen AI评测实习生 深圳南山 负责大模型评测与提示词优化 200元/天">无密钥试跑筛选</button>
+<button class="chip" data-fill="记住：我只投精品对胃口的岗位，不凑数">写一条记忆</button>
+</div></div></div>
+<footer><div id="keyBox">
+<select id="preset">
 <option value="">选择厂商预设…</option>
 <option value="deepseek">DeepSeek 官方</option>
 <option value="openai">OpenAI</option>
@@ -1494,8 +1544,8 @@ input{padding:10px;border:1px solid #d8d8e8;border-radius:10px;font-size:14px}
 <input id="model" placeholder="LLM_MODEL" style="width:180px">
 <input id="key" type="password" placeholder="粘贴模型 API 密钥，保存后即可派活" style="flex:1;min-width:180px">
 <button id="saveKey">保存配置</button><button class="ghost" id="testKey">测试连通性</button><button class="ghost" id="tryScreen">无密钥试跑筛选</button></div>
-<div class="row"><textarea id="input" rows="2" placeholder="派活：例如 在工作区建一个 hello.txt 写上你好，再读回来给我看（无密钥也可输入 /screen 岗位描述）"></textarea>
-<button id="send">发送</button></div></footer>
+<div class="composer"><textarea id="input" rows="2" placeholder="派活：例如 在工作区建一个 hello.txt 写上你好，再读回来给我看（无密钥也可输入 /screen 岗位描述）"></textarea>
+<button id="send">发送</button></div><div class="hint">Enter 发送 · Shift+Enter 换行 · 生成中点「停止」可中途打断</div></footer>
 <script>
 const $=id=>document.getElementById(id);let sessionId=null;let hasKeyState=false;
 const PRESETS={deepseek:['https://api.deepseek.com/v1','deepseek-chat'],openai:['https://api.openai.com/v1','gpt-4o-mini'],siliconflow:['https://api.siliconflow.cn/v1','deepseek-ai/DeepSeek-V3'],opencode:['https://opencode.ai/inference/go/openai/v1','deepseek-v4.1-flash'],ollama:['http://127.0.0.1:11434/v1','qwen2.5:7b']};
@@ -1505,7 +1555,7 @@ tokEl.onchange=()=>{localStorage.setItem('agentToken',tokEl.value.trim());init()
 async function api(p,b){const r=await fetch(p,{method:b?'POST':'GET',headers:{'Content-Type':'application/json','X-Agent-Token':localStorage.getItem('agentToken')||''},
  body:b?JSON.stringify(b):undefined});let j={};try{j=await r.json();}catch(e){}
  if(!r.ok){throw new Error(j.error||('HTTP '+r.status));}return j;}
-function add(cls,text){const d=document.createElement('div');d.className='msg '+cls;d.textContent=text;
+function add(cls,text){const em=$('empty');if(em)em.remove();const d=document.createElement('div');d.className='msg '+cls;d.textContent=text;
  $('log').appendChild(d);$('log').scrollTop=1e9;return d;}
 async function init(){const s=await api('/api/state');hasKeyState=Boolean(s.hasKey);
  $('mode').textContent=s.hasKey?('模型 '+s.model):'未填密钥（可 /screen 试跑）';
@@ -1563,6 +1613,7 @@ async function send(){if(busy){stopRun();return;}const text=$('input').value.tri
  }catch(e){if(e.name==='AbortError'){if(streamEl&&!streamed)streamEl.textContent='（已请求中止）';}
   else{if(!streamEl)streamEl=add('assistant','');streamEl.textContent='出错：'+e.message;}}
  finally{busy=false;activeRunId=null;abortCtrl=null;$('send').textContent='发送';$('input').disabled=false;$('input').focus();}}
+document.querySelectorAll('.chip').forEach(c=>c.onclick=()=>{$('input').value=c.dataset.fill;$('input').focus();});
 $('send').onclick=send;
 $('input').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send();}});
 $('sess').onchange=async()=>{if(!$('sess').value||busy)return;try{const r=await api('/api/sessions/'+$('sess').value);
