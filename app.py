@@ -134,7 +134,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers(); self.wfile.write(body)
     def do_POST(self):
-        data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        data = getattr(self, "_data", None) or json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
         path = urlparse(self.path).path
         con = db()
         if path == "/api/evaluate":

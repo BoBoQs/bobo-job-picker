@@ -6,3 +6,4 @@ heartbeat
 watchdog.log
 __pycache__/
 agent.db
+workspace/
