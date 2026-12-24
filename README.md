@@ -1,36 +1,49 @@
 # job-screen-agent
 
-一个最小可用的个人岗位筛选 agent（智能体）：模型自己决定调工具，评估岗位、写记忆、给结论。多文件模块化、零第三方依赖，Python 3.10+ 拿到就能跑。
+一个最小可用的个人岗位筛选 agent（智能体）：模型自主决定调用工具，评估岗位、维护记忆、执行工作区文件/命令任务并回报依据。多文件模块化、零第三方 Python 依赖，支持 Linux / macOS（Python 3.10+；Windows 建议使用 WSL）。
 
 ## 快速开始
 
 ```bash
 git clone https://github.com/BoBoQs/job-screen-agent.git
 cd job-screen-agent
-python3 harness.py         # 打开 http://127.0.0.1:8765，聊天窗口直接派活
-python3 eval.py            # 验筛选工具：10/10
+python3 harness.py --open  # 打开 http://127.0.0.1:8765，聊天窗口直接派活（支持流式输出与随时停止）
+python3 eval.py            # 验基准筛选集：10/10
+python3 eval.py --ext      # 验扩展长 JD 筛选集：29/29
 python3 tests.py           # 单元/回归测试（临时目录沙箱，不污染仓库）
 python3 agent_eval.py      # 离线 agent 级评估（脚本化假模型，不联网）
-python3 verify.py          # 一键自验：全部 GATE 通过 exit 0；--strict 含 SOFT；--json 机读摘要
-cp .env.example .env       # 或在页面里粘贴密钥保存，不用改文件
+python3 verify.py          # 一键自验：全部 GATE 通过 exit 0；--strict 含 SOFT；--json 机读摘要；--live 实跑真模型
+cp .env.example .env       # 或在聊天页「模型配置」选预设（DeepSeek/OpenAI/硅基流动/OpenCode Go/Ollama）保存并测试连通性
 ```
 
-`python3 agent_eval.py --live` 需要真实模型密钥并联网；本仓库的离线/无密钥环境**未实跑**（如实标注），`verify.py` 中 `EVL-05` 为 `[SKIP]`。CI 实际执行 `py_compile`（全部 `.py`）、`sh -n watchdog.sh`、`tests.py`、`eval.py`、`agent_eval.py` 与 `verify.py`。
+无密钥也可直接体验：在聊天窗口点击「无密钥试跑筛选」或输入 `/screen 岗位描述`，或在 `/rules` 页直接做关键词筛选。
 
-任何 OpenAI 兼容接口都能用，改 `.env` 里的 `LLM_BASE_URL` 和 `LLM_MODEL` 即可。默认走 OpenCode Go 的 DeepSeek V4.1 Flash。
+`python3 agent_eval.py --live` 与 `python3 verify.py --live` 需要真实模型密钥并联网；本仓库离线/无密钥环境**未实跑**（如实标注），默认运行 `verify.py` 时 `EVL-05` 为 `[SKIP]`。CI 实际执行 `py_compile`（全部 `.py`）、`sh -n watchdog.sh`、`tests.py`、`eval.py`、`agent_eval.py` 与 `verify.py`（`verify.py` 与 `tests.py` 中的前端 JS 校验会在系统已安装 `node` 时自动使用 Node.js 验证）。
+
+任何 OpenAI 兼容接口均可使用，可在页面「模型配置」下拉选择 DeepSeek 官方 / OpenAI / 硅基流动 / OpenCode Go / 本地 Ollama 或手动填写 `LLM_BASE_URL` 与 `LLM_MODEL`（写入 `.env` 权限 `0600` 并即时生效，支持 `/api/test_key` 连通性测试）。
+
+## 仓库入口与文件分工
+
+| 文件 | 职责 |
+|---|---|
+| `harness.py` | 推荐主入口：聊天窗口（SSE 流式输出 `/api/chat/stream` + 中途停止 `/api/chat/cancel` + 规则页挂载 `/rules` + 后台定时任务调度器 + 全套工具） |
+| `app.py` | 规则、记忆与评估历史独立 Web 页（不含聊天循环与定时任务执行器） |
+| `main.py` | 核心模块：关键词/语义两阶段筛选、SQLite FTS5 记忆、脱敏、每日额度与 token 计费、`llm_chat`/`llm_chat_stream` 及 CLI 入口 |
+| `demo.html` | 纯浏览器离线单页演示（无后端，与 `main.py` 规则一致） |
+| `eval.py` / `eval_set.jsonl` / `eval_set_ext.jsonl` | 10 条锁定基准集 + 29 条复杂长 JD 扩展集 |
+| `tests.py` / `agent_eval.py` / `verify.py` | 单元测试、离线/真模型 agent 级评估、一键全项门禁验收 |
+| `watchdog.sh` | 检查 `heartbeat` 超时报警脚本 |
 
 ## 它做了什么
 
-- **工具调用循环**：模型自主决定调用 `evaluate_job` / `evaluate_job_deep`（岗位评估）、`remember`（写记忆）、`recall`（读记忆）、`plan*`（计划）、`schedule*`（定时任务）、文件/受限命令/网页抓取工具，不是写死流程。
-- **规则文件** `RULES.md`：精品岗关键词、硬拒清单（剪辑/语种/直播运营/数据标注/新媒体泛运营/BIM）、不编造、成本敏感。改规则不用改代码。
-- **评估集** `eval_set.jsonl` + `eval.py`：10 条带标注岗位测筛选工具；`tests.py` 单元测试、`agent_eval.py` 离线 agent 级评估（用脚本化假模型驱动真实循环，12 项用例含 `sort --compress-program` 拦截与 `tool_calls` 压缩预算），`verify.py` 逐项验收全部规范 ID，CI 全部自动跑且在临时目录沙箱内执行、不污染仓库根目录。
-- **防注入与安全**：岗位描述/文件/网页是数据不是指令；工具结果走 `role: tool` 通道；抓取工具拒绝本地文件与内网地址（含 CGNAT/IPv4-mapped/NAT64/6to4/Teredo 过渡地址）并固定已校验 IP 防 DNS rebinding；页面输出转义防 XSS；跨站请求与非法 `Host` 被拒（回环模式仅允许 `127.0.0.1` / `localhost` / `::1`，自定义部署用 `AGENT_ALLOWED_HOSTS` 或 `--host` 显式放行，403 先于 401）；shell 使用 `shell=False`、逐命令选项白名单（未知短/长选项与缩写一律拒绝，如 `--compress-program`、`--output`、`--files0-from`、`-t`/`--target-directory`、`-r/-R/-L`、`--reference`、`-f/--file` 等）与工作区路径 `resolve()` 校验，控制字符/元字符直接拒绝并白名单化环境变量（不泄漏任何密钥），不会跟随预置符号链接越界。它不是完整 OS 沙箱，需要完整隔离请放进容器。
-- **鉴权**：设置 `AGENT_TOKEN` 后所有 `/api/*` GET/POST 都要求 `X-Agent-Token`（常量时间比较，返回 401/403/400/413），页面右上/顶部有令牌输入框并自动携带；`--host 0.0.0.0` 等非回环地址强制要求令牌；响应附带 `nosniff` / `DENY` / CSP 等安全头。
-- **成本上限**：每日模型调用封顶 50 次，token 用量也设上限，计数落 `usage.json`；跨进程文件锁 + 原子替换写，损坏自动留档恢复。
-- **留痕**：每轮写 `trace.jsonl`（含工具参数与结果，密钥脱敏）、`eval.jsonl` 评估日志和 `heartbeat` 心跳，`watchdog.sh` 查心跳超时报警。
-- **聊天窗口** `harness.py`：像 Claude Code / Codex 一样对话派活，agent 自己调工具干活并回报考证。文件操作限工作区内；定时任务最短 5 分钟，后台线程执行，无密钥时跳过且不建空会话。
-- **规则与记忆页**：聊天页右上角进入，评估历史、记忆、筛选规则、定时任务都在页面里改，保存即生效。
-- **可编辑数据库** `agent.db`（SQLite）：关键词、硬拒清单、记忆、历史记录、计划、定时任务全存这里；记忆用 FTS5 external-content + SQLite 触发器同步，中文按关键词/`LIKE` 召回。
+- **流式工具调用循环**：支持零依赖 SSE 打字机流式输出与一键停止（联动终止子进程组），按会话加互斥锁防止并发竞态；单轮 12 步内自动中途压缩防止上下文爆窗，达上限后自动做无工具收尾总结。
+- **完备工具集**：模型可自主调用 `evaluate_job` / `evaluate_job_deep`（两阶段岗位评估，实时读取数据库生效规则）、`list_jobs`、`rules_get`、`remember`（自动去重）/ `recall` / `forget`、`plan*`（未完成计划在长会话压缩后保活）、`schedule*`、`read_file`（支持分页/GBK/二进制保护）、`write_file`、`edit_file`、`search_files`、`list_files`、`shell`（受限白名单命令）、`fetch_url`（SSRF 防护 + 双栈降级 + gzip/GBK/HTML 反转义）。
+- **规则文件** `RULES.md` 与 `agent.db`：精品岗关键词、硬拒清单（剪辑/语种/直播运营/数据标注/新媒体泛运营/BIM）、不编造、成本敏感；在 `/rules` 修改后立即同步生效于关键词筛选、语义复核与聊天系统提示词。
+- **防注入与安全**：岗位描述/文件/网页/工具结果/记忆/历史摘要均标记为数据而非指令（`<memory_data>` / `<earlier_summary>` 数据边界）；工具结果走 `role: tool` 通道且落库前先脱敏后截断；抓取工具拒绝本地文件与内网地址（含 CGNAT/IPv4-mapped/NAT64/6to4/Teredo 过渡地址）并固定已校验 IP 防 DNS rebinding；页面输出转义防 XSS；跨站请求与非法 `Host` 被拒（回环模式仅允许 `127.0.0.1` / `localhost` / `::1`，自定义部署用 `AGENT_ALLOWED_HOSTS` 或 `--host` 显式放行，403 先于 401）；`shell` 使用 `shell=False`、逐命令选项白名单（未知短/长选项与缩写一律拒绝，如 `--compress-program`、`--output`、`--files0-from`、`-t`/`--target-directory`、`-r/-R/-L`、`--reference`、`-f/--file` 等）与工作区路径 `resolve()` 校验，引号外元字符与控制字符直接拒绝并白名单化环境变量（不泄漏密钥），不会跟随预置符号链接越界。它不是完整 OS 沙箱，需要完整隔离请放进容器。
+- **鉴权与并发保护**：设置 `AGENT_TOKEN` 后所有 `/api/*` GET/POST 都要求 `X-Agent-Token`（常量时间比较，返回 401/403/400/413），页面顶部有令牌输入框并自动携带；`--host 0.0.0.0` 等非回环地址强制要求令牌；响应附带 `nosniff` / `DENY` / CSP 等安全头；HTTP 服务限制最大并发 32 线程，运行期数据文件（`agent.db` / `usage.json` / `trace.jsonl` / `eval.jsonl`）默认收紧为 `0600` 权限。
+- **成本上限与容错**：每日模型调用上限支持 `DAILY_LLM_CAP`（默认 50），token 上限支持 `DAILY_TOKEN_CAP`，失败自动退回额度并透出脱敏后的上游报错，网络抖动自动重试；计数落 `usage.json`（跨进程文件锁 + 原子替换写，损坏自动留档恢复）。
+- **留痕分工**：聊天窗口模式（`harness.py`）写 `trace.jsonl`（含脱敏工具参数与结果）；CLI 模式（`main.py`）写 `eval.jsonl`；两者均刷新 `heartbeat` 心跳供 `watchdog.sh` 巡检。
+- **可编辑数据库** `agent.db`（SQLite WAL）：关键词、硬拒清单、记忆、历史记录、计划、定时任务全存这里；记忆用 FTS5 external-content + SQLite 触发器同步，中文按关键词/`LIKE` 精准召回（查无结果返回空列表，不误吐无关记忆）。
 
 ## 判定口径
 
@@ -42,7 +55,7 @@ cp .env.example .env       # 或在页面里粘贴密钥保存，不用改文件
 
 ## 诚实边界
 
-筛选工具本质是关键词匹配（否定语境按分句判定），语义判断靠模型在循环里补。`shell` 工具不是完整 OS 沙箱，而是 `shell=False` + 命令/路径白名单的受限命令执行；需要完整沙箱时应放到容器里跑。它是单用途、单用户的最小 agent，没有多 agent 协作；定时任务由 `harness.py` 常驻进程内的后台线程触发（最短 5 分钟），进程退出即停止。做它是为了把 agent 的架构、记忆、评估、防注入、成本控制亲手验一遍。
+筛选工具本质是关键词匹配（否定语境按分句判定），语义判断靠模型在循环里补。`shell` 工具不是完整 OS 沙箱，而是 `shell=False` + 命令/路径白名单的受限命令执行；需要完整沙箱时应放到容器里跑。运行依赖 POSIX 进程组/非阻塞管道 API，推荐 Linux / macOS 或 Windows WSL（未在原生 Windows 实机验证）。它是单用途、单用户的最小 agent，没有多 agent 协作；定时任务由 `harness.py` 常驻进程内的后台线程触发（最短 5 分钟，无密钥时不推进 `last_run` 且不建空会话），进程退出即停止。
 
 ## License
 

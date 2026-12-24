@@ -1,0 +1,29 @@
+{"text": "【深圳-南山】AI产品助理（实习/校招）岗位职责：1. 协助产品经理梳理大模型Agent业务场景，撰写PRD文档并推进研发落地；2. 基于Dify与Coze搭建内部AI工作流原型，持续跟踪用户反馈和留存指标；3. 配合评测团队输出Bad Case分析报告。任职要求：本科学历及以上，每周出勤4天，对上下文工程和MCP协议有实践经验优先，不涉及视频剪辑或数据标注。薪资：200-280元/天。", "expect": "PASS", "category": "long_jd_negated_reject"}
+{"text": "大模型评测实习生（上海/深圳可远程）工作内容：设计多轮对话评测集，构建提示词工程师常用评估指标，使用Python脚本批量统计幻觉率与工具调用准确率，输出周度评测报告。要求：熟悉LLM常见边界，无需英语六级证书，不要求直播运营经验。", "expect": "PASS", "category": "long_jd_negated_lang"}
+{"text": "智能体运营专员 广州天河 负责企业级AI工作流模板维护、客户群答疑与RPA运营自动化方案推广；不需要会剪辑，也不包含数据标注计件任务。", "expect": "PASS", "category": "negated_multiple"}
+{"text": "AI解决方案售前技术支持工程师 深圳福田 面向B端客户演示AI应用落地案例、编写技术方案与POC验证脚本，配合AI实施交付团队完成上线。", "expect": "PASS", "category": "presales_delivery"}
+{"text": "智能硬件测试实习生 深圳宝安 负责AI眼镜与蓝牙耳机固件功能测试、功耗测试及Bug复现定位，协助编写自动化测试报告。", "expect": "PASS", "category": "hardware_test"}
+{"text": "自动化运营助理 杭州 负责基于Coze和低代码平台搭建客服自动化工单流，定期做数据分析与SOP沉淀。", "expect": "PASS", "category": "coze_ops"}
+{"text": "AI创新实验室实习生 北京 探索个人agent与memory长期记忆方案，参与MCP工具协议对接与评估，180-250元/天。", "expect": "PASS", "category": "agent_memory_mcp"}
+{"text": "技术支持工程师 深圳南山 负责企业SaaS与AI接口排障、日志分析与客户问题闭环，不强制英语四级。", "expect": "PASS", "category": "tech_support_negated_cet"}
+{"text": "AI应用运营实习生 深圳 负责社群AI工具玩法征集与案例拆解；非必须剪辑，不作为硬性门槛。", "expect": "PASS", "category": "bonus_not_required_clip_prefix"}
+{"text": "AI应用运营实习生 深圳 负责社群AI工具玩法征集与案例拆解；有短视频剪辑经验优先但非必须（后置否定边界，阶段1保守拦下，可由阶段2语义复核）。", "expect": "REJECT", "category": "bonus_post_negation_boundary", "semantic_expect": "PASS"}
+{"text": "AI产品助理 深圳 无需具备剪辑能力，专注B端知识库与提示词优化。", "expect": "PASS", "category": "negated_wuxu_jubei"}
+{"text": "大模型评测助理 深圳 负责多模态评测集构建；不涉及并行剪辑任务，专注质量打分与复盘。", "expect": "PASS", "category": "bare_bing_negated"}
+{"text": "AI产品运营 深圳 负责大模型产品商业化运营与AI工作流推广；工作内容包含短视频后期制作与剪辑，独立完成口播视频发布。", "expect": "REJECT", "category": "subtle_clip_reject"}
+{"text": "AI应用运营 杭州 岗位职责：负责小红书/抖音新媒体运营及账号涨粉，每日产出图文与爆款脚本。", "expect": "REJECT", "category": "new_media_reject"}
+{"text": "AI运营专员 深圳 负责品牌官方抖音号直播运营、场控排品及投流复盘。", "expect": "REJECT", "category": "live_ops_reject"}
+{"text": "大模型训练助理（外包） 成都 核心工作为文本/图片数据标注与清洗，按条计件结算，需保证每日标注量。", "expect": "REJECT", "category": "data_labeling_reject"}
+{"text": "AI解决方案工程师 深圳 面向跨国客户做产品演示与交付，硬性要求：需通过英语六级或雅思6.5以上。", "expect": "REJECT", "category": "cet6_reject"}
+{"text": "技术支持工程师（出海业务） 深圳 负责海外客户技术对接，要求英语四级以上且能接受常驻海外（新加坡/迪拜）1年以上。", "expect": "REJECT", "category": "overseas_cet4_reject"}
+{"text": "AI产品助理 深圳 要求大学四六级证书齐全，协助推进智能体需求评审。", "expect": "REJECT", "category": "cet46_reject"}
+{"text": "智能建筑AI解决方案助理 上海 负责建筑信息模型BIM翻模与施工图审查。", "expect": "REJECT", "category": "bim_building_reject"}
+{"text": "AI评测实习生 深圳 虽然不涉及写代码，但日常必须负责产品宣传短视频剪辑。", "expect": "REJECT", "category": "contrast_clause_reject"}
+{"text": "AI应用运营 深圳 并非不需要剪辑，候选人需熟练使用剪映完成宣传片输出。", "expect": "REJECT", "category": "double_negation_reject"}
+{"text": "AI评测实习生 深圳 不接受无剪辑经验的候选人，入职即独立负责素材制作。", "expect": "REJECT", "category": "double_negation_no_exp_reject"}
+{"text": "AI产品助理 深圳 不涉及PPT美化 负责日常短视频剪辑", "expect": "REJECT", "category": "no_punct_second_clause_reject"}
+{"text": "医药生物 reagent 销售代表 深圳 负责实验室试剂推广与医院客户维护。", "expect": "SKIP", "category": "word_boundary_reagent"}
+{"text": "智能制造 combin 系统设备维护员 东莞 负责产线巡检与台账登记。", "expect": "SKIP", "category": "word_boundary_combin"}
+{"text": "智能问答机器人流程优化实习生 深圳 协助梳理多轮对话场景、分析用户意图并迭代回答质量指标（关键词未直命中，适合语义复核）。", "expect": "SKIP", "category": "semantic_candidate", "semantic_expect": "PASS"}
+{"text": "人力资源实习生 深圳 负责简历筛选、面试邀约与入职手续办理，150元/天。", "expect": "SKIP", "category": "unrelated_hr"}
+{"text": "财务出纳助理 广州 负责日常报销审核、发票开具及银行对账。", "expect": "SKIP", "category": "unrelated_finance"}

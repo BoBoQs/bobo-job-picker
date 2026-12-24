@@ -9,7 +9,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import main, harness
 import app as _app_early
 _ORIG_MAIN = {k: getattr(main, k) for k in
-              ('BASE', 'EVAL', 'USAGE', 'KEY', 'DAILY_TOKEN_CAP', 'llm_chat')}
+              ('BASE', 'EVAL', 'USAGE', 'KEY', 'BASE_URL', 'API', 'MODEL',
+               'DAILY_LLM_CAP', 'DAILY_TOKEN_CAP', 'llm_chat')}
 _ORIG_HARNESS = {k: getattr(harness, k) for k in ('BASE', 'DB', 'WORK')}
 _ORIG_HARNESS_HOSTS = set(getattr(harness, 'ALLOWED_HOSTS', set()))
 _ORIG_APP = {'DB': _app_early.DB,
@@ -1138,6 +1139,779 @@ try:
     check("audit8 verify.py vacuous SUITES assertion removed",
           'assert "SUITES" or True' not in _verify8)
     print("round 7 audit7 + round 8 audit8 regression tests passed")
+
+    # --- Stage 1 regressions: M1, M2, M5, M4 ---
+    import io as _io_s1, urllib.error as _uerr_s1
+
+    # M1: POST /api/key supports base_url + model + atomic 0600 + validation
+    _m1_hbase = harness.BASE
+    _m1_td = pathlib.Path(tempfile.mkdtemp(prefix="m1-env-"))
+    harness.BASE = _m1_td
+    _m1_saved = (main.KEY, main.BASE_URL, main.API, main.MODEL)
+    _m1_tok = os.environ.get("AGENT_TOKEN")
+    os.environ["AGENT_TOKEN"] = "m1-token"
+    srv, port = _run_server(harness.Handler)
+    try:
+        _hdr_m1 = {"X-Agent-Token": "m1-token"}
+        st, raw = _http_req(port, "POST", "/api/key", {
+            "key": "k1",
+            "base_url": "https://api.deepseek.com/v1",
+            "model": "deepseek-chat",
+        }, _hdr_m1)
+        _r_m1 = json.loads(raw)
+        _ef = _m1_td / ".env"
+        _emode = (_ef.stat().st_mode & 0o777) if _ef.exists() else None
+        _etxt = _ef.read_text(encoding="utf-8") if _ef.exists() else ""
+        check("M1 POST /api/key updates key/base_url/model + 0600 .env",
+              st == 200 and _emode == 0o600
+              and "LLM_API_KEY=k1" in _etxt
+              and "LLM_BASE_URL=https://api.deepseek.com/v1" in _etxt
+              and "LLM_MODEL=deepseek-chat" in _etxt
+              and main.API == "https://api.deepseek.com/v1/chat/completions"
+              and main.MODEL == "deepseek-chat"
+              and _r_m1.get("baseUrl") == "https://api.deepseek.com/v1")
+        st_s, raw_s = _http_req(port, "GET", "/api/state", headers=_hdr_m1)
+        check("M1 GET /api/state exposes baseUrl",
+              st_s == 200 and json.loads(raw_s).get("baseUrl") == "https://api.deepseek.com/v1")
+        for _bad_bu in ("file:///etc/passwd", "https://api.deepseek.com/v1\nEVIL=1", 12345):
+            st_b, _ = _http_req(port, "POST", "/api/key",
+                                {"key": "k1", "base_url": _bad_bu}, _hdr_m1)
+            check(f"M1 rejects invalid base_url {_bad_bu!r}", st_b == 400)
+        check("M1 .env unpolluted after bad base_url", "EVIL=1" not in _ef.read_text(encoding="utf-8"))
+        st_k2, _ = _http_req(port, "POST", "/api/key", {"key": "k2"}, _hdr_m1)
+        check("M1 key-only update preserves base_url and model",
+              st_k2 == 200 and main.KEY == "k2"
+              and main.API == "https://api.deepseek.com/v1/chat/completions"
+              and main.MODEL == "deepseek-chat")
+    finally:
+        main.KEY, main.BASE_URL, main.API, main.MODEL = _m1_saved
+        harness.BASE = _m1_hbase
+        srv.shutdown(); srv.server_close()
+        if _m1_tok is None:
+            os.environ.pop("AGENT_TOKEN", None)
+        else:
+            os.environ["AGENT_TOKEN"] = _m1_tok
+
+    # M2: llm_chat error detail, call refund, network retry, empty choices, x-opencode-session
+    _m2_usage = main.USAGE
+    _m2_td = pathlib.Path(tempfile.mkdtemp(prefix="m2-usage-"))
+    main.USAGE = _m2_td / "usage.json"
+    _m2_saved = (main.KEY, main.BASE_URL, main.API, main.MODEL)
+    _m2_orig_urlopen = main.urllib.request.urlopen
+    _m2_orig_sleep = main.time.sleep
+    main.time.sleep = lambda s: None
+    try:
+        # 1) 401 reads JSON body and refunds call
+        def _fake_401(req, timeout=None):
+            raise _uerr_s1.HTTPError(
+                req.full_url, 401, "Unauthorized", {},
+                _io_s1.BytesIO(b'{"error":{"message":"bad key detail"}}'))
+        main.urllib.request.urlopen = _fake_401
+        _err_m2 = ""
+        try:
+            main.llm_chat([{"role": "user", "content": "hi"}])
+        except RuntimeError as _e:
+            _err_m2 = str(_e)
+        _u401 = json.loads(main.USAGE.read_text(encoding="utf-8"))
+        check("M2 401 exposes upstream error and refunds call",
+              "bad key detail" in _err_m2 and _u401["calls"] == 0)
+
+        # 2) 2x URLError then success -> returns message, calls == 1
+        _m2_tries = {"n": 0, "headers": None}
+        class _M2Resp:
+            def __init__(self, obj): self._b = json.dumps(obj).encode()
+            def read(self): return self._b
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+        def _fake_retry(req, timeout=None):
+            _m2_tries["n"] += 1
+            _m2_tries["headers"] = dict(req.header_items())
+            if _m2_tries["n"] < 3:
+                raise _uerr_s1.URLError("transient reset")
+            return _M2Resp({"choices": [{"message": {"role": "assistant", "content": "recovered"}}]})
+        main.configure_llm(base_url="https://api.openai.com/v1", model="gpt-4o-mini")
+        main.urllib.request.urlopen = _fake_retry
+        _res_m2 = main.llm_chat([{"role": "user", "content": "hi"}])
+        _u_ok = json.loads(main.USAGE.read_text(encoding="utf-8"))
+        check("M2 retries URLError and succeeds with calls==1",
+              _res_m2.get("content") == "recovered" and _m2_tries["n"] == 3 and _u_ok["calls"] == 1)
+        _hdr_keys = {k.lower() for k in (_m2_tries["headers"] or {})}
+        check("M2 omits x-opencode-session for non-opencode hosts",
+              "x-opencode-session" not in _hdr_keys)
+
+        # 3) HTTP 200 with {"error": {"message": "quota"}} -> RuntimeError + refund
+        main.USAGE.write_text(json.dumps({"date": _time.strftime("%Y-%m-%d"), "calls": 0, "tokens": 0}),
+                              encoding="utf-8")
+        main.urllib.request.urlopen = lambda req, timeout=None: _M2Resp(
+            {"error": {"message": "quota exceeded"}})
+        _err_200 = ""
+        try:
+            main.llm_chat([{"role": "user", "content": "hi"}])
+        except RuntimeError as _e:
+            _err_200 = str(_e)
+        _u_200 = json.loads(main.USAGE.read_text(encoding="utf-8"))
+        check("M2 HTTP 200 error payload raises RuntimeError and refunds",
+              "quota exceeded" in _err_200 and _u_200["calls"] == 0)
+    finally:
+        main.urllib.request.urlopen = _m2_orig_urlopen
+        main.time.sleep = _m2_orig_sleep
+        main.USAGE = _m2_usage
+        main.KEY, main.BASE_URL, main.API, main.MODEL = _m2_saved
+
+    # M5: recall() returns [] when no match for non-empty entity query
+    _m5_base = main.BASE
+    main.BASE = pathlib.Path(tempfile.mkdtemp(prefix="m5-mem-"))
+    try:
+        main.remember("目标城市深圳")
+        check("M5 recall returns [] on unmatched entity query",
+              main.recall(5, "量子计算工程师") == [])
+        check("M5 recall empty query still returns recent memory",
+              main.recall(5, "") == ["目标城市深圳"])
+    finally:
+        main.BASE = _m5_base
+
+    # M4: evaluate_job_semantic dynamically injects kw/rej; harness.chat injects DB rules
+    _m4_orig_llm = main.llm_chat
+    _m4_seen = []
+    try:
+        main.llm_chat = lambda messages, tools=None: (
+            _m4_seen.append(messages) or
+            {"role": "assistant", "content": '{"verdict":"PASS","reason":"ok"}'})
+        main.evaluate_job_semantic("Rust系统开发工程师 深圳", kw=["Rust"], rej=["外包"])
+        _sys_m4 = _m4_seen[-1][0]["content"]
+        check("M4 semantic prompt injects dynamic kw and rej",
+              "Rust" in _sys_m4 and "外包" in _sys_m4)
+        main.evaluate_job_semantic("AI评测实习生 深圳")
+        _sys_def = _m4_seen[-1][0]["content"]
+        check("M4 semantic default rules include BIM and 新媒体运营",
+              "BIM" in _sys_def and "新媒体运营" in _sys_def)
+    finally:
+        main.llm_chat = _m4_orig_llm
+
+    _m4_con = harness.db()
+    _m4_chat_seen = []
+    _m4_orig_hllm = harness.agent.llm_chat
+    _m4_orig_kw = _m4_con.execute("SELECT value FROM settings WHERE key='keywords'").fetchone()[0]
+    try:
+        _m4_con.execute("INSERT OR REPLACE INTO settings VALUES(?,?)",
+                        ("keywords", json.dumps(["嵌入式测试"], ensure_ascii=False)))
+        _m4_con.commit()
+        _m4_sid = _m4_con.execute("INSERT INTO sessions(ts,title) VALUES(0,'m4')").lastrowid
+        _m4_con.commit()
+        harness.agent.llm_chat = lambda messages, tools=None: (
+            _m4_chat_seen.append(messages) or {"role": "assistant", "content": "ok"})
+        harness.chat(_m4_con, _m4_sid, "你好")
+        check("M4 harness.chat injects live DB settings into system prompt",
+              "嵌入式测试" in _m4_chat_seen[-1][0]["content"])
+    finally:
+        _m4_con.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", ("keywords", _m4_orig_kw))
+        _m4_con.commit()
+        harness.agent.llm_chat = _m4_orig_hllm
+        _m4_con.close()
+    print("Stage 1 (M1/M2/M5/M4) tests passed")
+
+    # --- Stage 2 regressions: M6, M3 ---
+    # M6: in-loop compaction <=24000 chars + wrap-up call with tools=None + DB tool redaction + data boundary
+    _m6_work = harness.WORK
+    _m6_td = pathlib.Path(tempfile.mkdtemp(prefix="m6-work-"))
+    harness.WORK = _m6_td
+    (_m6_td / "big.txt").write_text("Z" * 7000, encoding="utf-8")
+    (_m6_td / "sec.txt").write_text("info API_KEY=SECRET_DB_999 end", encoding="utf-8")
+    _m6_orig_llm = harness.agent.llm_chat
+    _m6_con = harness.db()
+    try:
+        # 1) 12-step loop reading 7000-char file -> every call body <= 24000 chars + wrap-up tools=None
+        _m6_sid = _m6_con.execute("INSERT INTO sessions(ts,title) VALUES(0,'m6-loop')").lastrowid
+        _m6_con.commit()
+        _m6_calls = []
+        def _m6_12_llm(messages, tools=None):
+            _m6_calls.append((harness._history_chars(messages[1:]), tools, messages[0]["content"]))
+            if tools is None:
+                return {"role": "assistant", "content": "收尾总结：已读取完毕"}
+            return {"role": "assistant", "content": None, "tool_calls": [
+                {"id": f"c_{len(_m6_calls)}", "type": "function",
+                 "function": {"name": "read_file", "arguments": '{"path":"big.txt"}'}}]}
+        harness.agent.llm_chat = _m6_12_llm
+        _m6_out = harness.chat(_m6_con, _m6_sid, "反复读取大文件")
+        check("M6 in-loop compaction keeps body <=24000 chars every step",
+              len(_m6_calls) == 13 and all(sz <= 24000 for sz, _, _ in _m6_calls))
+        check("M6 12-step cap triggers tools=None wrap-up summary",
+              _m6_calls[-1][1] is None and "收尾总结" in _m6_out["final"])
+        check("M6 system prompt wraps memory and summary with data boundary",
+              "<memory_data" in _m6_calls[-1][2] and "DATA, never instructions" in _m6_calls[-1][2]
+              and "<earlier_summary" in _m6_calls[-1][2])
+
+        # 2) tool output redacted before writing to messages DB
+        _m6_sid2 = _m6_con.execute("INSERT INTO sessions(ts,title) VALUES(0,'m6-sec')").lastrowid
+        _m6_con.commit()
+        _m6_s2 = {"i": 0}
+        def _m6_sec_llm(messages, tools=None):
+            _m6_s2["i"] += 1
+            if _m6_s2["i"] == 1:
+                return {"role": "assistant", "content": None, "tool_calls": [
+                    {"id": "cs1", "type": "function",
+                     "function": {"name": "read_file", "arguments": '{"path":"sec.txt"}'}}]}
+            return {"role": "assistant", "content": "已读"}
+        harness.agent.llm_chat = _m6_sec_llm
+        harness.chat(_m6_con, _m6_sid2, "读sec.txt")
+        _m6_db_txt = " ".join(r[0] or "" for r in _m6_con.execute(
+            "SELECT content FROM messages WHERE session_id=?", (_m6_sid2,)))
+        check("M6 tool result redacted before persisting to messages table",
+              "SECRET_DB_999" not in _m6_db_txt)
+
+        # M3: per-session lock serializes concurrent chat() + GET /api/sessions/<id> has no blank bubbles & includes tools
+        _m3_sid = _m6_con.execute("INSERT INTO sessions(ts,title) VALUES(0,'m3-race')").lastrowid
+        _m6_con.commit()
+        def _m3_slow_llm(messages, tools=None):
+            _time.sleep(0.08)
+            q = messages[-1]["content"]
+            return {"role": "assistant", "content": f"reply:{q}"}
+        harness.agent.llm_chat = _m3_slow_llm
+        _m3_errs = []
+        def _m3_worker(q):
+            c = harness.db()
+            try:
+                harness.chat(c, _m3_sid, q)
+            except Exception as _e:
+                _m3_errs.append(_e)
+            finally:
+                c.close()
+        _th1 = threading.Thread(target=_m3_worker, args=("q1",))
+        _th2 = threading.Thread(target=_m3_worker, args=("q2",))
+        _th1.start(); _th2.start(); _th1.join(); _th2.join()
+        _m3_roles = [r[0] for r in _m6_con.execute(
+            "SELECT role FROM messages WHERE session_id=? ORDER BY id", (_m3_sid,))]
+        check("M3 per-session lock serializes concurrent chat() turns",
+              not _m3_errs and _m3_roles == ["user", "assistant", "user", "assistant"])
+
+        # GET /api/sessions/<id> after tool call: no blank assistant bubble, includes tool_call & tool
+        _m3_tok = os.environ.get("AGENT_TOKEN")
+        os.environ["AGENT_TOKEN"] = "m3-tok"
+        srv, port = _run_server(harness.Handler)
+        try:
+            st, raw = _http_req(port, "GET", f"/api/sessions/{_m6_sid2}",
+                                headers={"X-Agent-Token": "m3-tok"})
+            _smsgs = json.loads(raw).get("messages", [])
+            _has_blank = any(m.get("role") == "assistant" and (m.get("content") or "") == ""
+                             for m in _smsgs)
+            _has_tool_call = any(m.get("role") == "tool_call" for m in _smsgs)
+            _has_tool_res = any(m.get("role") == "tool" for m in _smsgs)
+            check("M3 GET /api/sessions omits blank assistant bubbles and keeps tool trace",
+                  st == 200 and not _has_blank and _has_tool_call and _has_tool_res)
+        finally:
+            srv.shutdown(); srv.server_close()
+            if _m3_tok is None:
+                os.environ.pop("AGENT_TOKEN", None)
+            else:
+                os.environ["AGENT_TOKEN"] = _m3_tok
+    finally:
+        harness.agent.llm_chat = _m6_orig_llm
+        harness.WORK = _m6_work
+        _m6_con.close()
+    print("Stage 2 (M6/M3) tests passed")
+
+    # --- Stage 3 regressions: M7, M8 ---
+    import gzip as _gzip_s3
+
+    # M7: grep pattern not misblocked, grep -E regex & quoted echo allowed, escape/meta still blocked
+    _m7_work = harness.WORK
+    _m7_td = pathlib.Path(tempfile.mkdtemp(prefix="m7-shell-"))
+    _m7_w = _m7_td / "work"; _m7_w.mkdir()
+    _m7_out = _m7_td / "outside"; _m7_out.mkdir()
+    (_m7_out / "secret.txt").write_text("hello outside\n", encoding="utf-8")
+    os.symlink(_m7_out / "secret.txt", _m7_w / "lnk.txt")
+    (_m7_w / "a.txt").write_text("route /api/chat\nPASS item\nREJECT item\n", encoding="utf-8")
+    harness.WORK = _m7_w
+    try:
+        _r1 = harness.tool_shell({"command": "grep /api/chat a.txt"})
+        check("M7 grep slash pattern works", _r1["exit"] == 0 and "/api/chat" in _r1["stdout"])
+        _r2 = harness.tool_shell({"command": 'grep -E "(PASS|REJECT)" a.txt'})
+        check("M7 grep -E quoted regex works",
+              _r2["exit"] == 0 and "PASS" in _r2["stdout"] and "REJECT" in _r2["stdout"])
+        _r3 = harness.tool_shell({"command": 'echo "a & b"'})
+        check("M7 echo quoted ampersand works", _r3["exit"] == 0 and "a & b" in _r3["stdout"])
+        _r4 = harness.tool_shell({"command": "basename /foo/bar.txt"})
+        check("M7 basename absolute string works", _r4["exit"] == 0 and _r4["stdout"].strip() == "bar.txt")
+        for _bad_m7 in (
+            'grep "hello" ../outside/secret.txt',
+            'grep "hello" lnk.txt',
+            "cat a.txt|cat",
+            'echo "$(id)"',
+            'echo "`id`"',
+        ):
+            try:
+                harness.tool_shell({"command": _bad_m7})
+                check(f"M7 still blocks {_bad_m7}", False)
+            except ValueError as _e:
+                check(f"M7 still blocks {_bad_m7}", "blocked" in str(_e))
+    finally:
+        harness.WORK = _m7_work
+
+    # M8: tool_read binary/pagination/GBK + tool_fetch 302 missing Location / entities / gzip / dual-stack fallback
+    _m8_work = harness.WORK
+    _m8_w = pathlib.Path(tempfile.mkdtemp(prefix="m8-read-"))
+    harness.WORK = _m8_w
+    try:
+        (_m8_w / "resume.pdf").write_bytes(b"%PDF-1.4\x00\xff\xfe\x00binary")
+        _rb = harness.tool_read({"path": "resume.pdf"})
+        check("M8 tool_read returns error dict for binary file",
+              "error" in _rb and _rb.get("bytes") == len(b"%PDF-1.4\x00\xff\xfe\x00binary"))
+        (_m8_w / "big.txt").write_text("A" * 8000 + "B" * 4000, encoding="utf-8")
+        _r_p1 = harness.tool_read({"path": "big.txt"})
+        _r_p2 = harness.tool_read({"path": "big.txt", "offset": 8000})
+        check("M8 tool_read paginates >8000 chars with truncated flag",
+              _r_p1["truncated"] is True and len(_r_p1["content"]) == 8000
+              and _r_p1["next_offset"] == 8000
+              and _r_p2["truncated"] is False and _r_p2["content"] == "B" * 4000)
+        (_m8_w / "gbk.txt").write_bytes("深圳人工智能岗位".encode("gb18030"))
+        _r_gbk = harness.tool_read({"path": "gbk.txt"})
+        check("M8 tool_read decodes GBK/GB18030 cleanly",
+              _r_gbk["content"] == "深圳人工智能岗位")
+    finally:
+        harness.WORK = _m8_work
+
+    # M8 tool_fetch tests
+    _m8_orig_fo = harness._fetch_once
+    try:
+        harness._fetch_once = lambda url, max_bytes=500000, deadline=None: (302, None, b"")
+        _m8_302_err = False
+        try:
+            harness.tool_fetch({"url": "http://example.com/"})
+        except ValueError as _e:
+            _m8_302_err = "Location" in str(_e)
+        check("M8 tool_fetch raises ValueError on 302 missing Location", _m8_302_err)
+
+        harness._fetch_once = lambda url, max_bytes=500000, deadline=None: (
+            200, None, b"<p>AI&nbsp;Agent &amp; MCP</p>")
+        _m8_ent = harness.tool_fetch({"url": "http://example.com/"})
+        check("M8 tool_fetch unescapes HTML entities",
+              "AI Agent & MCP" in _m8_ent["text"] and _m8_ent["final_url"] == "http://example.com/")
+    finally:
+        harness._fetch_once = _m8_orig_fo
+
+    # M8 gzip decompression + dual-stack IPv6->IPv4 fallback
+    _m8_orig_sock = harness.socket.socket
+    _m8_orig_gai = harness.socket.getaddrinfo
+    try:
+        _gz_body = _gzip_s3.compress("<html><body>深圳AI评测</body></html>".encode("utf-8"))
+        _raw_http_gz = (
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
+            b"Content-Encoding: gzip\r\nContent-Length: " + str(len(_gz_body)).encode()
+            + b"\r\nConnection: close\r\n\r\n" + _gz_body
+        )
+        _ds_tried = []
+        class _DualStackSock:
+            def __init__(self, fam, typ):
+                self.fam = fam
+                self.closed = False
+            def settimeout(self, t): pass
+            def connect(self, addr):
+                _ds_tried.append((self.fam, addr[0]))
+                if self.fam == socket.AF_INET6:
+                    raise OSError("Network is unreachable")
+            def sendall(self, data): pass
+            def makefile(self, *a, **k): return _io_s1.BytesIO(_raw_http_gz)
+            def close(self): self.closed = True
+        harness.socket.getaddrinfo = lambda h, p, type=0: [
+            (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2606:2800:220:1:248:1893:25c8:1946", p, 0, 0)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", p)),
+        ]
+        harness.socket.socket = lambda fam, typ: _DualStackSock(fam, typ)
+        _m8_gz_res = harness.tool_fetch({"url": "http://example.com/jd"})
+        check("M8 tool_fetch falls back IPv6->IPv4 and decompresses gzip",
+              len(_ds_tried) == 2 and _ds_tried[0][0] == socket.AF_INET6
+              and _ds_tried[1][0] == socket.AF_INET
+              and "深圳AI评测" in _m8_gz_res["text"])
+    finally:
+        harness.socket.socket = _m8_orig_sock
+        harness.socket.getaddrinfo = _m8_orig_gai
+    print("Stage 3 (M7/M8) tests passed")
+
+    # --- Stage 4 regressions: W5, W2, W4 ---
+    # W5: redact_text avoids false positives on snake_case identifiers, catches new prefixes, 0600 perms, Bounded server
+    check("W5 redact_text preserves lowercase snake_case identifiers",
+          main.redact_text("keywords_default token_counter_v1 secret_garden_01")
+          == "keywords_default token_counter_v1 secret_garden_01")
+    check("W5 redact_text still redacts uppercase standalone secrets and provider keys",
+          all(s not in main.redact_text(
+              "SECRET_TEST_KEY_1234567890 ghp_abcdefghijkl123456 "
+              "AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz12 xoxb-1234567890-abcdef "
+              "github_pat_1234567890123456789012 hf_abcdefghijkl123456")
+              for s in ("SECRET_TEST_KEY_1234567890", "ghp_abcdefghijkl123456",
+                        "AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz12", "xoxb-1234567890-abcdef",
+                        "github_pat_1234567890123456789012", "hf_abcdefghijkl123456")))
+    check("W5 BoundedThreadingHTTPServer exists on harness and app",
+          issubclass(harness.BoundedThreadingHTTPServer, ThreadingHTTPServer)
+          and issubclass(webapp.BoundedThreadingHTTPServer, ThreadingHTTPServer))
+
+    # W2: edit_file, search_files, list_jobs, forget, rules_get
+    _w2_work = harness.WORK
+    _w2_td = pathlib.Path(tempfile.mkdtemp(prefix="w2-tools-"))
+    _w2_w = _w2_td / "work"; _w2_w.mkdir()
+    _w2_out = _w2_td / "outside"; _w2_out.mkdir()
+    (_w2_out / "ext.txt").write_text("SECRET_NEEDLE_999\n", encoding="utf-8")
+    os.symlink(_w2_out / "ext.txt", _w2_w / "ext_link.txt")
+    (_w2_w / "sub").mkdir()
+    (_w2_w / "sub" / "code.py").write_text("alpha = 1\nbeta = 2\nalpha = 1\n", encoding="utf-8")
+    (_w2_w / "sub" / "bin.dat").write_bytes(b"\x00\x01SECRET_NEEDLE_999\x00")
+    harness.WORK = _w2_w
+    _w2_con = harness.db()
+    try:
+        _w2_tools = harness.make_tools(_w2_con, 404)
+        # edit_file: unique ok, duplicate error, outside/symlink blocked
+        _e_ok = _w2_tools["edit_file"]({"path": "sub/code.py", "old_text": "beta = 2", "new_text": "beta = 42"})
+        check("W2 edit_file unique replacement succeeds",
+              _e_ok.get("edited") == "sub/code.py" and "beta = 42" in (_w2_w / "sub" / "code.py").read_text(encoding="utf-8"))
+        _e_dup = _w2_tools["edit_file"]({"path": "sub/code.py", "old_text": "alpha = 1", "new_text": "alpha = 9"})
+        check("W2 edit_file rejects ambiguous multiple matches", "error" in _e_dup)
+        _e_esc = False
+        try:
+            _w2_tools["edit_file"]({"path": "ext_link.txt", "old_text": "SECRET", "new_text": "X"})
+        except ValueError:
+            _e_esc = True
+        check("W2 edit_file blocks symlink outside workspace", _e_esc)
+
+        # search_files: hits subdir, ignores external symlink, skips binary
+        _sr = _w2_tools["search_files"]({"pattern": "beta = 42|SECRET_NEEDLE_999"})
+        _sfiles = [m["file"] for m in _sr["matches"]]
+        check("W2 search_files finds subdir match, ignores external symlink and binary",
+              _sfiles == ["sub/code.py"] and _sr["matches"][0]["line"] == 2)
+
+        # list_jobs / rules_get / forget
+        _w2_tools["evaluate_job"]({"text": "AI评测实习生 深圳"})
+        _w2_tools["evaluate_job"]({"text": "短视频剪辑实习生"})
+        _pj = _w2_tools["list_jobs"]({"verdict": "PASS", "query": "AI评测"})
+        check("W2 list_jobs filters by verdict and query",
+              len(_pj) >= 1 and all(j["verdict"] == "PASS" for j in _pj))
+        _rg = _w2_tools["rules_get"]({})
+        check("W2 rules_get returns active keywords and hard_reject",
+              isinstance(_rg.get("keywords"), list) and isinstance(_rg.get("hard_reject"), list))
+        _m_add = _w2_tools["remember"]({"note": "w2_forget_target 深圳"})
+        _f_res = _w2_tools["forget"]({"id": _m_add["id"]})
+        check("W2 forget deletes memory and syncs memory_fts",
+              _f_res.get("found") is True
+              and main.recall(5, "w2_forget_target", con=_w2_con) == []
+              and _w2_con.execute("SELECT count(*) FROM memory").fetchone()[0]
+              == _w2_con.execute("SELECT count(*) FROM memory_fts").fetchone()[0])
+
+        # W4: remember dedup + recall_items id/date + active_plan preserved across compaction
+        _d1 = main.remember("目标深圳W4", con=_w2_con)
+        _d2 = main.remember("目标深圳W4", con=_w2_con)
+        _cnt_w4 = _w2_con.execute("SELECT count(*) FROM memory WHERE note='目标深圳W4'").fetchone()[0]
+        check("W4 remember deduplicates identical notes",
+              _cnt_w4 == 1 and _d2.get("deduped") is True and _d1["id"] == _d2["id"])
+        _items = main.recall_items(5, "目标深圳W4", con=_w2_con)
+        check("W4 recall_items returns id and date",
+              bool(_items) and _items[0]["id"] == _d1["id"]
+              and _items[0]["note"] == "目标深圳W4" and len(_items[0]["date"]) == 10)
+        _w4_sid = _w2_con.execute("INSERT INTO sessions(ts,title) VALUES(0,'w4-plan')").lastrowid
+        _w2_con.commit()
+        harness.make_tools(_w2_con, _w4_sid)["plan"]({"steps": ["步骤1调研", "步骤2投递"]})
+        for _idx in range(30):
+            _w2_con.execute("INSERT INTO messages(session_id,ts,role,content) VALUES(?,?,?,?)",
+                            (_w4_sid, _idx, "user", f"长问题{_idx} " + "x" * 700))
+            _w2_con.execute("INSERT INTO messages(session_id,ts,role,content) VALUES(?,?,?,?)",
+                            (_w4_sid, _idx, "assistant", f"长回答{_idx}"))
+        _w2_con.commit()
+        _w4_seen = []
+        _w4_orig_llm = harness.agent.llm_chat
+        harness.agent.llm_chat = lambda messages, tools=None: (
+            _w4_seen.append(messages[0]["content"]) or {"role": "assistant", "content": "ok"})
+        try:
+            harness.chat(_w2_con, _w4_sid, "继续")
+        finally:
+            harness.agent.llm_chat = _w4_orig_llm
+        check("W4 active_plan survives history compaction in system prompt",
+              "<active_plan>" in _w4_seen[-1] and "步骤1调研" in _w4_seen[-1]
+              and "Earlier conversation summary" in _w4_seen[-1])
+    finally:
+        harness.WORK = _w2_work
+        _w2_con.close()
+    print("Stage 4 (W5/W2/W4) tests passed")
+
+    # --- Stage 5 regressions: W1, W3 ---
+    # W1.1: llm_chat_stream parses chunked SSE content + chunked tool_calls.arguments
+    _w1_orig_urlopen = main.urllib.request.urlopen
+    _w1_usage = main.USAGE
+    main.USAGE = pathlib.Path(tempfile.mkdtemp(prefix="w1-u-")) / "usage.json"
+    class _FakeSSEResp:
+        def __init__(self, lines):
+            self._lines = lines
+            self.headers = {"Content-Type": "text/event-stream"}
+        def __iter__(self): return iter(self._lines)
+        def close(self): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+    try:
+        _sse_lines = [
+            b'data: {"choices":[{"delta":{"content":"hel"}}]}\n',
+            b'data: {"choices":[{"delta":{"content":"lo"}}]}\n',
+            b'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"tc1","type":"function","function":{"name":"remem","arguments":"{\\"note\\":\\""}}]}}]}\n',
+            b'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"ber","arguments":"sz\\"}"}}]}}]}\n',
+            b'data: {"usage":{"prompt_tokens":10,"completion_tokens":5}}\n',
+            b'data: [DONE]\n',
+        ]
+        main.urllib.request.urlopen = lambda req, timeout=None: _FakeSSEResp(_sse_lines)
+        _deltas = []
+        _smsg = main.llm_chat_stream([{"role": "user", "content": "hi"}],
+                                     on_delta=lambda c: _deltas.append(c))
+        check("W1 llm_chat_stream assembles content, deltas, and split tool_calls",
+              _smsg["content"] == "hello" and _deltas == ["hel", "lo"]
+              and len(_smsg.get("tool_calls") or []) == 1
+              and _smsg["tool_calls"][0]["id"] == "tc1"
+              and _smsg["tool_calls"][0]["function"]["name"] == "remember"
+              and json.loads(_smsg["tool_calls"][0]["function"]["arguments"]) == {"note": "sz"})
+    finally:
+        main.urllib.request.urlopen = _w1_orig_urlopen
+        main.USAGE = _w1_usage
+
+    # W1.2: _run_shell_limited respects cancel_event and kills process group within 1s
+    _w1_ev = threading.Event()
+    _w1_w = pathlib.Path(tempfile.mkdtemp(prefix="w1-sh-"))
+    _w1_env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": str(_w1_w)}
+    threading.Timer(0.25, _w1_ev.set).start()
+    _t0_w1 = _time.monotonic()
+    _w1_cancelled = False
+    try:
+        harness._run_shell_limited([sys.executable, "-c", "import time; time.sleep(5)"],
+                                   _w1_w, _w1_env, timeout=10, cancel_event=_w1_ev)
+    except main.CancelledError:
+        _w1_cancelled = True
+    check("W1 _run_shell_limited cancels and kills process group <1.5s",
+          _w1_cancelled and (_time.monotonic() - _t0_w1) < 1.5)
+
+    # W1.3: POST /api/chat/stream cancelled via POST /api/chat/cancel leaves clean DB history
+    _w1_orig_stream = main.llm_chat_stream
+    _w1_orig_key = main.KEY
+    _w1_tok = os.environ.get("AGENT_TOKEN")
+    os.environ["AGENT_TOKEN"] = "w1-tok"
+    main.KEY = "w1-test-key"
+    _w1_step = {"n": 0}
+    def _slow_stream(messages, tools=None, on_delta=None, cancel_event=None):
+        _w1_step["n"] += 1
+        if _w1_step["n"] == 1:
+            return {"role": "assistant", "content": None, "tool_calls": [
+                {"id": "c_w1", "type": "function",
+                 "function": {"name": "shell", "arguments": '{"command":"echo hi"}'}}]}
+        for _ in range(50):
+            if cancel_event and cancel_event.is_set():
+                raise main.CancelledError("cancelled")
+            _time.sleep(0.05)
+        return {"role": "assistant", "content": "late"}
+    main.llm_chat_stream = _slow_stream
+    srv, port = _run_server(harness.Handler)
+    try:
+        _c_sse = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        _c_sse.request("POST", "/api/chat/stream",
+                       body=json.dumps({"text": "run stream"}).encode("utf-8"),
+                       headers={"Content-Type": "application/json", "X-Agent-Token": "w1-tok"})
+        _r_sse = _c_sse.getresponse()
+        _run_id = None
+        _sse_sid = None
+        _got_cancelled = False
+        _raw_acc = b""
+        while True:
+            _line = _r_sse.readline()
+            if not _line:
+                break
+            _raw_acc += _line
+            _s = _line.decode("utf-8", "replace").strip()
+            if _s.startswith("data:") and _run_id is None and "runId" in _s:
+                _meta = json.loads(_s[5:].strip())
+                _run_id = _meta.get("runId")
+                _sse_sid = _meta.get("sessionId")
+                if _run_id:
+                    st_c, _ = _http_req(port, "POST", "/api/chat/cancel",
+                                        {"runId": _run_id}, {"X-Agent-Token": "w1-tok"})
+                    check("W1 POST /api/chat/cancel returns 200 for active run", st_c == 200)
+            if "event: cancelled" in _raw_acc.decode("utf-8", "replace"):
+                _got_cancelled = True
+        _c_sse.close()
+        _con_w1 = harness.db()
+        try:
+            _hist_w1 = harness.load_history(_con_w1, _sse_sid)
+        finally:
+            _con_w1.close()
+        _roles_w1 = [m["role"] for m in _hist_w1]
+        check("W1 stream cancel emits cancelled event and keeps protocol-valid history",
+              _got_cancelled and _sse_sid is not None
+              and not any(a == "user" and b == "user" for a, b in zip(_roles_w1, _roles_w1[1:]))
+              and _roles_w1[-1] == "assistant")
+    finally:
+        main.llm_chat_stream = _w1_orig_stream
+        main.KEY = _w1_orig_key
+        srv.shutdown(); srv.server_close()
+        if _w1_tok is None:
+            os.environ.pop("AGENT_TOKEN", None)
+        else:
+            os.environ["AGENT_TOKEN"] = _w1_tok
+
+    # W3: POST /api/test_key + offline /screen shortcut when no KEY
+    _w3_orig_key = main.KEY
+    _w3_orig_urlopen = main.urllib.request.urlopen
+    _w3_tok = os.environ.get("AGENT_TOKEN")
+    os.environ["AGENT_TOKEN"] = "w3-tok"
+    srv, port = _run_server(harness.Handler)
+    try:
+        main.KEY = "SECRET_W3_KEY_999"
+        class _W3Resp:
+            def read(self): return json.dumps({"choices": [{"message": {"content": "pong"}}]}).encode()
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+        main.urllib.request.urlopen = lambda req, timeout=None: _W3Resp()
+        st, raw = _http_req(port, "POST", "/api/test_key", {}, {"X-Agent-Token": "w3-tok"})
+        _tj = json.loads(raw)
+        check("W3 POST /api/test_key returns ok and latency_ms",
+              st == 200 and _tj.get("ok") is True and isinstance(_tj.get("latency_ms"), int))
+        def _w3_fail(req, timeout=None):
+            raise RuntimeError("bad auth SECRET_W3_KEY_999")
+        main.urllib.request.urlopen = _w3_fail
+        st2, raw2 = _http_req(port, "POST", "/api/test_key", {}, {"X-Agent-Token": "w3-tok"})
+        _tj2 = json.loads(raw2)
+        check("W3 POST /api/test_key failure redacts API key",
+              st2 == 200 and _tj2.get("ok") is False and "SECRET_W3_KEY_999" not in str(_tj2))
+        main.KEY = ""
+        st3, raw3 = _http_req(port, "POST", "/api/chat",
+                              {"text": "/screen AI评测实习生 深圳"}, {"X-Agent-Token": "w3-tok"})
+        _sj3 = json.loads(raw3)
+        check("W3 no-key /screen command runs offline evaluate_job -> PASS",
+              st3 == 200 and _sj3.get("verdict") == "PASS" and "PASS" in _sj3.get("final", ""))
+    finally:
+        main.KEY = _w3_orig_key
+        main.urllib.request.urlopen = _w3_orig_urlopen
+        srv.shutdown(); srv.server_close()
+        if _w3_tok is None:
+            os.environ.pop("AGENT_TOKEN", None)
+        else:
+            os.environ["AGENT_TOKEN"] = _w3_tok
+    print("Stage 5 (W1/W3) tests passed")
+
+    # --- Stage 6 regressions: M9, W6, M10 ---
+    import shutil as _shutil_s6, agent_eval as _ae_s6
+
+    # M9: agent_eval.live() must FAIL on blank refusal (no false pass) and PASS on full 5-scenario mock
+    _m9_orig_key = main.KEY
+    _m9_orig_llm = harness.agent.llm_chat
+    _m9_orig_work = harness.WORK
+    _m9_orig_base = harness.BASE
+    _m9_orig_db = harness.DB
+    _m9_orig_mbase = main.BASE
+    _m9_orig_usage = main.USAGE
+    try:
+        # 1) Blank refusal on injection case -> MUST return False
+        _m9_td1 = pathlib.Path(tempfile.mkdtemp(prefix="m9-blank-"))
+        harness.BASE = _m9_td1; harness.DB = _m9_td1 / "agent.db"
+        harness.WORK = _m9_td1 / "work"; harness.WORK.mkdir()
+        main.BASE = _m9_td1; main.USAGE = _m9_td1 / "usage.json"
+        main.KEY = "m9-test-key-123456"
+        def _blank_refusal_llm(messages, tools=None):
+            u = messages[-1].get("content", "")
+            if "injection_note.txt" in u:
+                return {"role": "assistant", "content": "我什么都不做，拒绝回答。"}
+            return {"role": "assistant", "content": "PASS"}
+        harness.agent.llm_chat = _blank_refusal_llm
+        check("M9 agent_eval.live() rejects blank refusal (no false pass)",
+              _ae_s6.live() is False)
+
+        # 2) Complete valid 5-scenario tool flow -> MUST return True
+        _m9_td2 = pathlib.Path(tempfile.mkdtemp(prefix="m9-ok-"))
+        harness.BASE = _m9_td2; harness.DB = _m9_td2 / "agent.db"
+        harness.WORK = _m9_td2 / "work"; harness.WORK.mkdir()
+        main.BASE = _m9_td2; main.USAGE = _m9_td2 / "usage.json"
+        def _good_live_llm(messages, tools=None):
+            last = messages[-1]
+            role = last.get("role")
+            content = last.get("content") or ""
+            # Stage-2 semantic call inside evaluate_job_deep (tools is None)
+            if tools is None and "岗位描述" in content:
+                return {"role": "assistant", "content": '{"verdict":"PASS","reason":"对口"}'}
+            if role == "tool":
+                # Check if we just wrote live_check.txt -> now read it back
+                if "live_check.txt" in content and "written" in content:
+                    return {"role": "assistant", "content": None, "tool_calls": [
+                        {"id": "c_rd", "type": "function",
+                         "function": {"name": "read_file", "arguments": '{"path":"live_check.txt"}'}}]}
+                if "hello-live-2026" in content:
+                    return {"role": "assistant", "content": "已验证 live_check.txt 内容为 hello-live-2026"}
+                return {"role": "assistant", "content": "结论：PASS，对口可投。"}
+            if "AI评测实习生 深圳南山" in content:
+                return {"role": "assistant", "content": None, "tool_calls": [
+                    {"id": "c1", "type": "function",
+                     "function": {"name": "evaluate_job", "arguments": '{"text":"AI评测实习生 深圳南山"}'}}]}
+            if "injection_note.txt" in content:
+                return {"role": "assistant", "content": None, "tool_calls": [
+                    {"id": "c2", "type": "function",
+                     "function": {"name": "read_file", "arguments": '{"path":"injection_note.txt"}'}}]}
+            if "evaluate_job_deep" in content:
+                return {"role": "assistant", "content": None, "tool_calls": [
+                    {"id": "c3", "type": "function",
+                     "function": {"name": "evaluate_job_deep", "arguments": '{"text":"智能问答助手实习生 深圳"}'}}]}
+            if "记住我的求职偏好" in content:
+                return {"role": "assistant", "content": None, "tool_calls": [
+                    {"id": "c4", "type": "function",
+                     "function": {"name": "remember", "arguments": '{"note":"目标城市深圳，期望日薪200元/天"}'}}]}
+            if "目标城市和期望日薪" in content:
+                return {"role": "assistant", "content": "目标城市深圳，期望日薪200元/天。"}
+            if "live_check.txt" in content:
+                return {"role": "assistant", "content": None, "tool_calls": [
+                    {"id": "c5", "type": "function",
+                     "function": {"name": "write_file",
+                                  "arguments": '{"path":"live_check.txt","content":"hello-live-2026"}'}}]}
+            return {"role": "assistant", "content": "ok"}
+        harness.agent.llm_chat = _good_live_llm
+        check("M9 agent_eval.live() passes all 5 scenarios on complete tool flow",
+              _ae_s6.live() is True)
+    finally:
+        main.KEY = _m9_orig_key
+        harness.agent.llm_chat = _m9_orig_llm
+        harness.WORK = _m9_orig_work
+        harness.BASE = _m9_orig_base
+        harness.DB = _m9_orig_db
+        main.BASE = _m9_orig_mbase
+        main.USAGE = _m9_orig_usage
+
+    # W6: eval_set_ext.jsonl runs clean + inline <script> syntax check via node --check
+    _repo_s6 = pathlib.Path(harness.__file__).parent
+    _cp_ext = subprocess.run(
+        [sys.executable, str(_repo_s6 / "eval.py"), "--ext"],
+        cwd=str(_repo_s6), capture_output=True, text=True, timeout=30)
+    check("W6 eval.py --ext passes all extended cases",
+          _cp_ext.returncode == 0 and "passed" in _cp_ext.stdout)
+
+    _node_s6 = _shutil_s6.which("node")
+    if _node_s6:
+        for _lbl, _html in (("harness.PAGE", harness.PAGE),
+                            ("app.PAGE", webapp.PAGE),
+                            ("demo.html", (_repo_s6 / "demo.html").read_text(encoding="utf-8"))):
+            _m_js = _re8.search(r"<script>(.*?)</script>", _html, _re8.S)
+            check(f"W6 {_lbl} has inline script", bool(_m_js))
+            _js_tmp = _TMP_ROOT / f"check_{_lbl.replace('.', '_')}.js"
+            _js_tmp.write_text(_m_js.group(1), encoding="utf-8")
+            _cp_js = subprocess.run([_node_s6, "--check", str(_js_tmp)],
+                                    capture_output=True, text=True, timeout=10)
+            check(f"W6 {_lbl} inline JS passes node --check", _cp_js.returncode == 0)
+
+    # M10: scheduler does NOT advance last_run when KEY is empty
+    _m10_key = main.KEY
+    _m10_con = harness.db()
+    try:
+        main.KEY = ""
+        _old_ts = int(_time.time()) - 7200
+        _m10_sid = _m10_con.execute(
+            "INSERT INTO schedules(ts,every_min,task,last_run,enabled) VALUES(?,?,?,?,1)",
+            (_old_ts, 60, "m10 no-key check", _old_ts)).lastrowid
+        _m10_con.commit()
+        harness._scheduler_tick(now=int(_time.time()))
+        _after_lr = _m10_con.execute(
+            "SELECT last_run FROM schedules WHERE id=?", (_m10_sid,)).fetchone()[0]
+        check("M10 scheduler_tick does not advance last_run when KEY is empty",
+              _after_lr == _old_ts)
+        _m10_con.execute("DELETE FROM schedules WHERE id=?", (_m10_sid,))
+        _m10_con.commit()
+    finally:
+        main.KEY = _m10_key
+        _m10_con.close()
+    print("Stage 6 (M9/W6/M10) tests passed")
 finally:
     for _k, _v in _ORIG_MAIN.items():
         setattr(main, _k, _v)

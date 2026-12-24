@@ -51,6 +51,7 @@ FORBIDDEN_DATA_PATH = "/data/" + "agent"
 main = harness = app = None
 STATIC = {}
 SUITES = {}
+LIVE_MODE = False
 
 
 class Skip(Exception):
@@ -100,7 +101,8 @@ def sandbox():
     saved_env = os.environ.copy()
     saved = {
         "main": {a: getattr(main, a) for a in
-                 ("BASE", "EVAL", "USAGE", "KEY", "DAILY_TOKEN_CAP", "llm_chat")},
+                 ("BASE", "EVAL", "USAGE", "KEY", "BASE_URL", "API", "MODEL",
+                  "DAILY_LLM_CAP", "DAILY_TOKEN_CAP", "llm_chat")},
         "harness": {a: getattr(harness, a) for a in
                     ("BASE", "DB", "WORK", "ALLOWED_HOSTS")},
         "app": {a: getattr(app, a) for a in ("DB", "ALLOWED_HOSTS")},
@@ -1034,23 +1036,32 @@ def t_sec12():
 
     # XSS: static + Node check of esc() in all three pages
     node = shutil.which("node")
-    assert node, "node is required for SEC-12 page escaping check"
     test_input = "&<>\"'"
     expected = "&amp;&lt;&gt;&quot;&#39;"
-    for label, path in (("harness.PAGE", REPO / "harness.py"),
-                        ("app.PAGE", REPO / "app.py"),
-                        ("demo.html", REPO / "demo.html")):
-        snippet = _esc_line(path)
-        js = snippet + "\nprocess.stdout.write(esc(" + json.dumps(test_input) + "));"
-        cp = subprocess.run([node, "-e", js], capture_output=True, text=True,
-                            timeout=10)
-        assert cp.returncode == 0, (label, cp.stderr[:200])
-        assert cp.stdout == expected, (label, cp.stdout)
+    if node:
+        for label, path in (("harness.PAGE", REPO / "harness.py"),
+                            ("app.PAGE", REPO / "app.py"),
+                            ("demo.html", REPO / "demo.html")):
+            snippet = _esc_line(path)
+            js = snippet + "\nprocess.stdout.write(esc(" + json.dumps(test_input) + "));"
+            cp = subprocess.run([node, "-e", js], capture_output=True, text=True,
+                                timeout=10)
+            assert cp.returncode == 0, (label, cp.stderr[:200])
+            assert cp.stdout == expected, (label, cp.stdout)
+        esc_note = "esc() verified in Node for all pages"
+    else:
+        for label, path in (("harness.PAGE", REPO / "harness.py"),
+                            ("app.PAGE", REPO / "app.py"),
+                            ("demo.html", REPO / "demo.html")):
+            snippet = _esc_line(path)
+            for entity in ("&amp;", "&lt;", "&gt;", "&quot;", "&#39;"):
+                assert entity in snippet, (label, entity, snippet)
+        esc_note = "esc() verified statically (node not installed)"
     demo_text = (REPO / "demo.html").read_text(encoding="utf-8")
     assert "esc(v)" in demo_text and "esc(hits.join" in demo_text and "esc(rej.join" in demo_text
     assert "textContent" in harness.PAGE and "esc(" in harness.PAGE
     assert "innerHTML" not in app.PAGE or "esc(" in app.PAGE
-    return "prompt boundary in 3 prompts; tool role; injection reads blocked; esc() verified in Node for all pages"
+    return f"prompt boundary in 3 prompts; tool role; injection reads blocked; {esc_note}"
 
 
 def t_sec13():
@@ -1783,11 +1794,24 @@ def t_evl04():
     out_parts = []
     with tempfile.TemporaryDirectory(prefix="verify-ci-pycache-") as pyc:
         env = child_env(pyc)
+        suites_file = Path(pyc) / "suites.json"
+        suites_file.write_text(json.dumps(SUITES, ensure_ascii=False), encoding="utf-8")
         for cmd in steps:
             toks = shlex.split(cmd)
+            # Reuse suites already executed in this exact run (same repo & pycache)
+            # to avoid running tests.py/eval.py/agent_eval.py 3 times.
+            if (len(toks) == 2 and toks[0].startswith("python")
+                    and toks[1] in SUITES):
+                res = SUITES[toks[1]]
+                if res.get("code") != 0:
+                    tail = (res.get("stdout", "") + "\n" + res.get("stderr", "")).strip()[-300:]
+                    raise AssertionError(f"CI step failed ({cmd}) exit={res.get('code')}: {tail}")
+                out_parts.append(f"{cmd} (reused {res.get('ms', 0)}ms)")
+                continue
             step_env = dict(env)
             if any(t.endswith("verify.py") for t in toks):
                 step_env["VERIFY_CI_CHILD"] = "1"
+                step_env["VERIFY_SUITES_FILE"] = str(suites_file)
             t0 = time.monotonic()
             cp = subprocess.run(toks, cwd=REPO, env=step_env,
                                 capture_output=True, text=True, timeout=240)
@@ -1799,10 +1823,19 @@ def t_evl04():
 
 
 def t_evl05():
+    if not LIVE_MODE:
+        raise Skip("offline mode (pass --live with LLM_API_KEY to execute)")
     key = os.environ.get("LLM_API_KEY") or os.environ.get("OPENCODE_GO_KEY")
     if not key:
         raise Skip("no LLM_API_KEY (offline); --live not executed")
-    raise Skip("offline verifier does not call network; --live not executed")
+    with tempfile.TemporaryDirectory(prefix="verify-live-pycache-") as pyc:
+        cp = subprocess.run(
+            [sys.executable, "agent_eval.py", "--live"],
+            cwd=REPO, env=child_env(pyc), capture_output=True, text=True, timeout=240)
+    assert cp.returncode == 0, (cp.stdout + "\n" + cp.stderr).strip()[-400:]
+    summary_line = next(
+        (l.strip() for l in reversed(cp.stdout.splitlines()) if l.strip()), "live eval exit 0")
+    return f"agent_eval.py --live exit 0: {summary_line}"
 
 
 # ---------------------------------------------------------------------------
@@ -2189,15 +2222,18 @@ def compute_score(results):
 
 
 def main_cli(argv=None):
-    global main, harness, app, STATIC, SUITES
+    global main, harness, app, STATIC, SUITES, LIVE_MODE
     ap = argparse.ArgumentParser(description="job-screen-agent verify.py")
     ap.add_argument("--strict", action="store_true",
                     help="exit 1 if any GATE fails or any SOFT item fails")
+    ap.add_argument("--live", action="store_true",
+                    help="execute EVL-05 real-model eval when LLM_API_KEY is set")
     ap.add_argument("--json", action="store_true",
                     help="append one machine-readable JSON summary line")
     ap.add_argument("--out", default=None,
                     help="also write the JSON summary to this file")
     args = ap.parse_args(argv)
+    LIVE_MODE = bool(args.live)
 
     pre_snapshot = snapshot_repo()
     pyc_td = tempfile.TemporaryDirectory(prefix="verify-pycache-")
@@ -2208,7 +2244,11 @@ def main_cli(argv=None):
         main = importlib.import_module("main")
         harness = importlib.import_module("harness")
         app = importlib.import_module("app")
-        SUITES = run_suites(pycache)
+        inherited_suites = os.environ.get("VERIFY_SUITES_FILE", "")
+        if inherited_suites and Path(inherited_suites).exists():
+            SUITES = json.loads(Path(inherited_suites).read_text(encoding="utf-8"))
+        else:
+            SUITES = run_suites(pycache)
 
         results = []
         for item_id, level, name, _ded, fn in ITEM_DEFS:

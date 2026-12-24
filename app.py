@@ -20,7 +20,7 @@ Non-loopback hosts require a non-blank token. Requests with an allow-listed
 loopback Host/same-origin check (Host/Origin -> 403 before token -> 401) are
 enforced by both harness.py and app.py.
 """
-import argparse, hmac, json, os, socket, sqlite3, time
+import argparse, errno, hmac, json, os, socket, sqlite3, threading, time, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
@@ -32,6 +32,7 @@ ALLOWED_HOSTS = set()
 
 def db():
     con = sqlite3.connect(DB, timeout=10)
+    agent._chmod_private(DB)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA journal_mode=WAL")
     con.executescript("""
@@ -102,7 +103,8 @@ button.ghost{background:#eceaff;color:#4433aa;padding:6px 12px;font-size:13px}
 .PASS{color:#1d9e63;font-weight:700}.REJECT{color:#e5484d;font-weight:700}.SKIP{color:#e8930c;font-weight:700}
 small{color:#888} .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 </style></head><body>
-<h1>岗位筛选 Agent</h1><p><a href="/">← 回聊天窗口</a></p>
+<h1>岗位筛选 Agent</h1><p id="backRow"><a href="/">← 回聊天窗口</a></p>
+<div id="standaloneNotice" class="card" style="display:none"></div>
 <p class="row"><small id="mode"></small><input id="token" type="password" placeholder="访问令牌(可选)" style="max-width:180px"></p>
 <textarea id="jd" rows="4" placeholder="粘贴岗位描述，例如：AI评测实习生 深圳南山 大模型评测与提示词优化 180元/天"></textarea>
 <p class="row"><button id="go">评估这个岗位</button>
@@ -135,9 +137,12 @@ async function api(path,body){const r=await fetch(path,{method:body?'POST':'GET'
  headers:{'Content-Type':'application/json','X-Agent-Token':localStorage.getItem('agentToken')||''},
  body:body?JSON.stringify(body):undefined});let j={};try{j=await r.json();}catch(e){}
  if(!r.ok){throw new Error(j.error||('HTTP '+r.status));}return j;}
+const isMounted=location.pathname==='/rules';
+if(!isMounted){$('backRow').style.display='none';$('standaloneNotice').style.display='block';
+ $('standaloneNotice').textContent='当前为规则与记忆独立页；需聊天窗口、在线模型配置与后台定时任务执行请运行 python3 harness.py';}
 async function load(){
  const s=await api('/api/state');
- $('mode').textContent=s.hasKey?'模型已接入：可勾选书面结论':'未填密钥：关键词筛选可用，填 .env 后重启可启用模型结论';
+ $('mode').textContent=s.hasKey?'模型已接入：可勾选书面结论':(isMounted?'未填密钥：关键词筛选可用，可返回聊天窗口配置密钥并保存':'未填密钥：关键词筛选可用，填 .env 后重启或运行 python3 harness.py 配置密钥');
  $('kw').value=s.keywords.join('\\n'); $('rej').value=s.hard_reject.join('\\n');
  $('sched').innerHTML=(s.schedules||[]).map(x=>`<p class="row"><span style="flex:1">#${Number(x.id)} 每 ${Number(x.every_min)} 分钟：${esc(x.task)} ${x.enabled?'（启用）':'（暂停）'}</span>
   <button class="ghost" onclick="pauseSched(${Number(x.id)},${x.enabled?0:1})">${x.enabled?'暂停':'恢复'}</button>
@@ -370,15 +375,49 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             con.close()
 
+class BoundedThreadingHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+    max_workers = 32
+
+    def __init__(self, *args, **kwargs):
+        self._sem = threading.Semaphore(self.max_workers)
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, client_address):
+        self._sem.acquire()
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._sem.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._sem.release()
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--open", action="store_true", help="open browser automatically")
     args = ap.parse_args()
     if args.host not in ("127.0.0.1", "localhost", "::1") and not os.environ.get("AGENT_TOKEN", "").strip():
         raise SystemExit("AGENT_TOKEN is required when binding to a non-loopback host")
     if args.host not in ("0.0.0.0", "::", ""):
         ALLOWED_HOSTS.add(args.host)
     db().close()
-    print(f"岗位筛选 Agent 已启动：http://{args.host}:{args.port}  (Ctrl+C 停止)")
-    ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()
+    try:
+        srv = BoundedThreadingHTTPServer((args.host, args.port), Handler)
+    except OSError as e:
+        if e.errno == errno.EADDRINUSE:
+            raise SystemExit(f"端口 {args.port} 已被占用，请改用其他端口，例如：python3 app.py --port {args.port + 1}")
+        raise
+    url = f"http://{args.host}:{args.port}"
+    print(f"岗位筛选 Agent 已启动：{url}  (Ctrl+C 停止)")
+    if args.open:
+        threading.Timer(0.5, lambda: webbrowser.open(url)).start()
+    srv.serve_forever()
