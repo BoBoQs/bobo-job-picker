@@ -77,6 +77,15 @@ def _mem_con():
 
 def remember(note):
     con = _mem_con()
+    cur = con.execute("INSERT INTO memory(ts,note) VALUES(?,?)", (int(time.time()), note))
+    try:
+        con.execute("INSERT INTO memory_fts(rowid,note) VALUES(?,?)", (cur.lastrowid, note))
+    except Exception:
+        pass
+    con.commit(); con.close()
+    return {"remembered": note}
+def _remember_old(note):
+    con = _mem_con()
     con.execute("INSERT INTO memory(ts,note) VALUES(?,?)", (int(time.time()), note))
     try: con.execute("INSERT INTO memory_fts(note) VALUES(?)", (note,))
     except Exception: pass
@@ -204,3 +213,14 @@ def evaluate_job_semantic(text):
     except Exception:
         parsed = {"verdict": stage1["verdict"], "reason": "model output unparsable, fell back to stage1"}
     return {**stage1, "stage": 2, "semantic": parsed}
+
+
+def delete_memory(mid):
+    con = _mem_con()
+    con.execute("DELETE FROM memory WHERE id=?", (int(mid),))
+    try:
+        con.execute("DELETE FROM memory_fts WHERE rowid=?", (int(mid),))
+    except Exception:
+        pass
+    con.commit(); con.close()
+    return {"deleted": mid}

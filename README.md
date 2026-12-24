@@ -41,3 +41,6 @@ cp .env.example .env       # 或在页面里粘贴密钥保存，不用改文件
 ## License
 
 MIT
+
+
+Tools: evaluate_job, evaluate_job_deep (two-stage semantic), plan/plan_get/plan_update, schedule/schedule_list/schedule_pause/schedule_delete, fetch_url, shell (workspace-confined), read/write/list files, remember/recall (FTS5+LIKE). Set AGENT_TOKEN to require X-Agent-Token on POST. Eval: `python3 agent_eval.py` (offline) and `--live` (real model).

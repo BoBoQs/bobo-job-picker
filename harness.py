@@ -108,6 +108,8 @@ def tool_fetch(a):
     return {"text": re.sub(r"\s+", " ", text).strip()[:8000]}
 
 def make_tools(con):
+    def evaluate_deep(a):
+        return agent.evaluate_job_semantic(a["text"])
     def evaluate(a):
         kw = json.loads(con.execute("SELECT value FROM settings WHERE key='keywords'").fetchone()[0])
         rej = json.loads(con.execute("SELECT value FROM settings WHERE key='hard_reject'").fetchone()[0])
@@ -133,6 +135,12 @@ def make_tools(con):
         cur = con.execute("INSERT INTO schedules(ts,every_min,task,last_run) VALUES(?,?,?,?)",
                           (now, every, a["task"], now))
         con.commit(); return {"id": cur.lastrowid, "scheduled_every_min": every, "task": a["task"]}
+    def plan_get(a):
+        row = con.execute("SELECT steps,done FROM plans ORDER BY id DESC LIMIT 1").fetchone()
+        return dict(row) if row else {"error": "no plan"}
+    def schedule_pause(a):
+        con.execute("UPDATE schedules SET enabled=? WHERE id=?", (int(a["enabled"]), int(a["id"])))
+        con.commit(); return {"id": a["id"], "enabled": a["enabled"]}
     def plan_update(a):
         row = con.execute("SELECT id,done FROM plans ORDER BY id DESC LIMIT 1").fetchone()
         if not row: return {"error": "no plan"}
@@ -144,7 +152,7 @@ def make_tools(con):
     def schedule_delete(a):
         con.execute("DELETE FROM schedules WHERE id=?", (int(a["id"]),)); con.commit()
         return {"deleted": a["id"]}
-    return {"plan": plan, "schedule": schedule, "plan_update": plan_update, "schedule_list": schedule_list, "schedule_delete": schedule_delete, "shell": tool_shell, "read_file": tool_read, "write_file": tool_write,
+    return {"evaluate_job_deep": evaluate_deep, "plan": plan, "schedule": schedule, "plan_get": plan_get, "schedule_pause": schedule_pause, "plan_update": plan_update, "schedule_list": schedule_list, "schedule_delete": schedule_delete, "shell": tool_shell, "read_file": tool_read, "write_file": tool_write,
             "list_files": tool_list, "evaluate_job": evaluate,
             "remember": remember, "recall": recall, "fetch_url": tool_fetch}
 
@@ -186,6 +194,9 @@ def chat(con, session_id, user_text):
         for n, d, props, req in [
         ("plan", "Record a step plan before multi-step work", {"steps": {"type": "array", "items": {"type": "string"}}}, ["steps"]),
         ("schedule", "Run a task repeatedly every N minutes", {"every_min": {"type": "integer"}, "task": {"type": "string"}}, ["every_min", "task"]),
+        ("evaluate_job_deep", "Two-stage semantic job evaluation with quoted evidence", {"text": {"type": "string"}}, ["text"]),
+        ("plan_get", "Read current plan and done steps", {}, []),
+        ("schedule_pause", "Pause or resume a scheduled task", {"id": {"type": "integer"}, "enabled": {"type": "integer"}}, ["id", "enabled"]),
         ("plan_update", "Mark a plan step done", {"step": {"type": "string"}}, ["step"]),
         ("schedule_list", "List scheduled tasks", {}, []),
         ("schedule_delete", "Delete a scheduled task by id", {"id": {"type": "integer"}}, ["id"]),
@@ -328,6 +339,9 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.send_body(PAGE.encode(), "text/html; charset=utf-8")
     def do_POST(self):
+        token = os.environ.get("AGENT_TOKEN", "")
+        if token and self.headers.get("X-Agent-Token", "") != token:
+            self.send_json({"error": "unauthorized"}); return
         origin = self.headers.get("Origin", "")
         if origin and urlparse(origin).netloc != self.headers.get("Host", ""):
             self.send_json({"error": "cross-origin rejected"}); return

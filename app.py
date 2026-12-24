@@ -144,8 +144,8 @@ class Handler(BaseHTTPRequestHandler):
             note = ""
             if data.get("useLlm") and agent.KEY:
                 try:
-                    steps = agent.run(f"评估这个岗位并记住结论：{text}")
-                    note = next((s["final"] for s in steps if "final" in s), "")
+                    sem = agent.evaluate_job_semantic(text)
+                    note = json.dumps(sem, ensure_ascii=False)
                 except Exception as e:
                     note = f"模型调用失败（{e}），以上为关键词判定。"
             con.execute("INSERT INTO jobs(ts,text,verdict,hits,rejects,note) VALUES(?,?,?,?,?,?)",
@@ -159,10 +159,10 @@ class Handler(BaseHTTPRequestHandler):
                             (key, json.dumps(data.get(key, []), ensure_ascii=False)))
             con.commit(); self.send_json({"ok": True})
         elif path == "/api/memory/add":
-            con.execute("INSERT INTO memory(ts,note) VALUES(?,?)", (int(time.time()), data.get("note", "")))
-            con.commit(); self.send_json({"ok": True})
+            agent.remember(data.get("note", ""))
+            self.send_json({"ok": True})
         elif path == "/api/memory/delete":
-            con.execute("DELETE FROM memory WHERE id=?", (data.get("id"),)); con.commit(); self.send_json({"ok": True})
+            agent.delete_memory(data.get("id")); self.send_json({"ok": True})
         elif path == "/api/jobs/delete":
             con.execute("DELETE FROM jobs WHERE id=?", (data.get("id"),)); con.commit(); self.send_json({"ok": True})
         else:

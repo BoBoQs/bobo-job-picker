@@ -7,3 +7,7 @@ watchdog.log
 __pycache__/
 agent.db
 workspace/
+trace.jsonl
+usage_log.jsonl
+eval.jsonl
+heartbeat
