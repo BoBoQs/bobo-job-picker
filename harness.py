@@ -52,11 +52,12 @@ def safe_path(p):
 
 def tool_shell(a):
     cmd = a["command"]
-    banned = ("../", "..\\", ".env", "~/.ssh", "/etc/", "agent.db", "usage.json")
+    banned = ("../", "..\\", ".env", "~/.ssh", "/etc/", "/proc/", "agent.db", "usage.json", "trace.jsonl", "eval.jsonl", "usage_log.jsonl")
     if any(b in cmd for b in banned):
         raise ValueError("shell command touches paths outside the workspace (blocked)")
+    import re as _re
     env = {k: v for k, v in os.environ.items()
-           if not any(x in k.upper() for x in ("KEY", "TOKEN", "SECRET", "PASSWORD", "PAT", "SSH", "AUTH"))}
+           if not _re.search(r"(API_?KEY|TOKEN|SECRET|PASSWORD|_PAT$|SSH_|AUTH)", k.upper())}
     r = subprocess.run(a["command"], shell=True, cwd=WORK, capture_output=True,
                        text=True, timeout=60, env=env)
     return {"exit": r.returncode, "stdout": r.stdout[-4000:], "stderr": r.stderr[-2000:]}
@@ -81,7 +82,8 @@ def tool_fetch(a):
         raise ValueError("only http/https URLs allowed")
     for info in socket.getaddrinfo(u.hostname, None):
         ip = ipaddress.ip_address(info[4][0])
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+        if (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved
+                or ip in ipaddress.ip_network("100.64.0.0/10")):
             raise ValueError(f"refusing private/loopback address {ip}")
     def check(url):
         uu = _up(url)
@@ -90,7 +92,8 @@ def tool_fetch(a):
         for info in socket.getaddrinfo(uu.hostname, None):
             ip = ipaddress.ip_address(info[4][0])
             if (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved
-                    or ip.is_multicast or ip.is_unspecified):
+                    or ip.is_multicast or ip.is_unspecified
+                    or ip in ipaddress.ip_network("100.64.0.0/10")):
                 raise ValueError(f"refusing private/loopback address {ip}")
     class GuardedRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -125,10 +128,17 @@ def make_tools(con):
                     (int(time.time()), json.dumps(a["steps"], ensure_ascii=False), "[]"))
         con.commit(); return {"planned": a["steps"]}
     def schedule(a):
-        con.execute("INSERT INTO schedules(ts,every_min,task,last_run) VALUES(?,?,?,0)",
-                    (int(time.time()), int(a["every_min"]), a["task"]))
-        con.commit(); return {"scheduled_every_min": a["every_min"], "task": a["task"]}
-    return {"plan": plan, "schedule": schedule, "shell": tool_shell, "read_file": tool_read, "write_file": tool_write,
+        every = max(5, int(a["every_min"]))
+        now = int(time.time())
+        cur = con.execute("INSERT INTO schedules(ts,every_min,task,last_run) VALUES(?,?,?,?)",
+                          (now, every, a["task"], now))
+        con.commit(); return {"id": cur.lastrowid, "scheduled_every_min": every, "task": a["task"]}
+    def schedule_list(a):
+        return [dict(r) for r in con.execute("SELECT id,every_min,task,enabled FROM schedules")]
+    def schedule_delete(a):
+        con.execute("DELETE FROM schedules WHERE id=?", (int(a["id"]),)); con.commit()
+        return {"deleted": a["id"]}
+    return {"plan": plan, "schedule": schedule, "schedule_list": schedule_list, "schedule_delete": schedule_delete, "shell": tool_shell, "read_file": tool_read, "write_file": tool_write,
             "list_files": tool_list, "evaluate_job": evaluate,
             "remember": remember, "recall": recall, "fetch_url": tool_fetch}
 
@@ -159,13 +169,19 @@ def chat(con, session_id, user_text):
     mem = [r[0] for r in con.execute("SELECT note FROM memory ORDER BY id DESC LIMIT 5")]
     messages = [{"role": "system", "content": SYSTEM + "\nRules:\n" + agent.RULES + "\nMemory: " + json.dumps(mem, ensure_ascii=False)}]
     if len(history) > 40:
-        history = history[:2] + [{"role": "user", "content": f"(earlier {len(history)-22} messages compacted)"}] + history[-20:]
+        # cut only at a user-message boundary so tool_calls/tool pairs stay intact
+        cut = len(history) - 20
+        while cut < len(history) and history[cut]["role"] != "user":
+            cut += 1
+        history = [{"role": "user", "content": f"(earlier {cut} messages compacted)"}] + history[cut:]
     messages += history + [{"role": "user", "content": user_text}]
     schemas = [{"type": "function", "function": {"name": n, "description": d,
         "parameters": {"type": "object", "properties": props, "required": req}}}
         for n, d, props, req in [
         ("plan", "Record a step plan before multi-step work", {"steps": {"type": "array", "items": {"type": "string"}}}, ["steps"]),
         ("schedule", "Run a task repeatedly every N minutes", {"every_min": {"type": "integer"}, "task": {"type": "string"}}, ["every_min", "task"]),
+        ("schedule_list", "List scheduled tasks", {}, []),
+        ("schedule_delete", "Delete a scheduled task by id", {"id": {"type": "integer"}}, ["id"]),
         ("shell", "Run a shell command in the workspace", {"command": {"type": "string"}}, ["command"]),
         ("read_file", "Read a workspace file", {"path": {"type": "string"}}, ["path"]),
         ("write_file", "Write a workspace file", {"path": {"type": "string"}, "content": {"type": "string"}}, ["path", "content"]),
@@ -308,7 +324,13 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin", "")
         if origin and urlparse(origin).netloc != self.headers.get("Host", ""):
             self.send_json({"error": "cross-origin rejected"}); return
-        data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        length = int(self.headers.get("Content-Length", 0))
+        if length > 200000:
+            self.send_json({"error": "body too large"}); return
+        try:
+            data = json.loads(self.rfile.read(length) or b"{}")
+        except Exception:
+            self.send_json({"error": "bad json"}); return
         path = urlparse(self.path).path
         if path == "/api/key":
             key = data.get("key", "").strip().replace("\n", "").replace("\r", "")

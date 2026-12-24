@@ -54,13 +54,14 @@ def evaluate_job(text, kw=None, rej=None):
     if kw is None: kw, rej = _db_lists()
     hits = [k for k in kw if _hit(k, text)]
     rejects = []
+    import re as _re
     for k in rej:
-        if not _hit(k, text): continue
-        # negation context: "不涉及剪辑" / "无需剪辑" does not hard-reject
-        idx = text.find(k)
-        before = text[max(0, idx-6):idx] if idx >= 0 else ""
-        if any(n in before for n in ("不涉及", "无需", "不用", "不要求", "没有", "不做")): continue
-        rejects.append(k)
+        # check every occurrence; one affirmative hit hard-rejects
+        for mo in _re.finditer(_re.escape(k), text, _re.I):
+            before = text[max(0, mo.start()-6):mo.start()]
+            if any(n in before for n in ("不涉及", "无需", "不用", "不要求", "不需要", "不做", "非")):
+                continue
+            rejects.append(k); break
     verdict = "REJECT" if rejects else ("PASS" if hits else "SKIP")
     return {"verdict": verdict, "hits": hits, "rejects": rejects}
 
