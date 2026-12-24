@@ -1,0 +1,10 @@
+{"text": "韶音科技 AI创新专项实习生 深圳南山西丽 从0到1搭建个人agent 评估memory与MCP 200-300元/天", "expect": "PASS"}
+{"text": "AI评测工程师 深圳 负责大模型评测、提示词优化与标注规则制定", "expect": "PASS"}
+{"text": "AI产品助理实习生 深圳 跟进智能体应用落地与用户反馈", "expect": "PASS"}
+{"text": "智能硬件测试助理 深圳南山 负责耳机功能测试与问题复现", "expect": "PASS"}
+{"text": "新媒体运营 负责抖音短视频剪辑与直播运营", "expect": "REJECT"}
+{"text": "AI训练师 数据标注 计件结算 打标签", "expect": "REJECT"}
+{"text": "海外运营 英语六级 常驻海外", "expect": "REJECT"}
+{"text": "BIM建模实习生 建筑工程方向", "expect": "REJECT"}
+{"text": "行政文员 深圳 负责考勤与文件归档", "expect": "SKIP"}
+{"text": "电商客服 晚班 负责售后咨询", "expect": "SKIP"}

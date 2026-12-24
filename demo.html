@@ -1,0 +1,22 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>岗位筛选 Agent 演示</title>
+<style>body{font-family:system-ui,sans-serif;max-width:560px;margin:24px auto;padding:0 16px}
+textarea{width:100%;box-sizing:border-box;padding:10px;border-radius:10px}
+button{width:100%;padding:12px;margin-top:10px;border:none;border-radius:10px;background:#6c5ce7;color:#fff;font-size:16px}
+#out{margin-top:14px;line-height:1.7}</style></head><body>
+<h2>岗位筛选 Agent 演示</h2>
+<p>粘贴岗位描述，现场判定。规则与 agent 一致，评估集 10/10。</p>
+<textarea id="jd" rows="4" placeholder="例如：AI评测实习生 深圳南山 大模型评测与提示词优化 180元/天"></textarea>
+<button id="go">评估这个岗位</button><div id="out"></div>
+<script>
+const KW=["AI产品助理","AI应用运营","智能体运营","提示词工程师","AI评测","大模型评测","AI解决方案","AI实施交付","自动化运营","AI工作流","智能硬件测试","硬件测试","售前技术支持","技术支持工程师","产品助理","Dify","Coze","RPA运营","agent","智能体","MCP","memory","上下文工程","AI创新"];
+const REJ=["剪辑","直播运营","数据标注","新媒体运营","四六级","常驻海外","BIM","建筑"];
+document.getElementById('go').onclick=()=>{
+ const t=document.getElementById('jd').value||'';
+ const hits=KW.filter(k=>t.toLowerCase().includes(k.toLowerCase()));
+ const rej=REJ.filter(k=>t.includes(k));
+ const v=rej.length?'REJECT 硬拒，不投':(hits.length?'PASS 精品对口，可投':'SKIP 无关联，跳过');
+ document.getElementById('out').innerHTML='<b>'+v+'</b><br>命中关键词：'+(hits.join('、')||'无')+'<br>硬拒词：'+(rej.join('、')||'无');
+};
+</script></body></html>
