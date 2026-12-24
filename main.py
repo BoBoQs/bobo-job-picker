@@ -6,7 +6,6 @@ model key comes from /data/agent/.env (OPENCODE_GO_KEY)."""
 import json, os, sys, time, urllib.request, pathlib, uuid
 
 BASE = pathlib.Path(__file__).parent
-MEM = BASE / "memory.jsonl"
 EVAL = BASE / "eval.jsonl"
 USAGE = BASE / "usage.json"
 DAILY_LLM_CAP = 50
@@ -17,8 +16,9 @@ def env():
     p = BASE / ".env"
     if p.exists():
         for line in p.read_text().splitlines():
-            if "=" in line:
-                k, v = line.split("=", 1); d[k.strip()] = v.strip()
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1); d[k.strip()] = v.strip().strip("\"'")
     return d
 
 KEY = os.environ.get("LLM_API_KEY") or os.environ.get("OPENCODE_GO_KEY") or env().get("LLM_API_KEY", "") or env().get("OPENCODE_GO_KEY", "")
@@ -28,7 +28,7 @@ BASE_URL = (os.environ.get("LLM_BASE_URL") or _e.get("LLM_BASE_URL",
     "https://opencode.ai/inference/go/openai/v1")).rstrip("/")
 API = BASE_URL + "/chat/completions"
 
-# --- screening rules adapted from boss-lib (45 keywords / hard rejects) ---
+# --- screening rules (seed defaults; editable copies live in agent.db settings) ---
 KEYWORDS = ["AI产品助理","AI应用运营","智能体运营","提示词工程师","AI评测","大模型评测",
  "AI解决方案","AI实施交付","自动化运营","AI工作流","智能硬件测试","硬件测试",
  "售前技术支持","技术支持工程师","产品助理","Dify","Coze","RPA运营",
@@ -44,22 +44,45 @@ def _db_lists():
     except Exception:
         return KEYWORDS, HARD_REJECT
 
-def evaluate_job(text):
-    kw, rej = _db_lists()
-    hits = [k for k in kw if k.lower() in text.lower()]
-    rejects = [k for k in rej if k in text]
+def _hit(k, text):
+    import re
+    if k.isascii():
+        return bool(re.search(r"(?<![A-Za-z])" + re.escape(k) + r"(?![A-Za-z])", text, re.I))
+    return k in text
+
+def evaluate_job(text, kw=None, rej=None):
+    if kw is None: kw, rej = _db_lists()
+    hits = [k for k in kw if _hit(k, text)]
+    rejects = []
+    for k in rej:
+        if not _hit(k, text): continue
+        # negation context: "不涉及剪辑" / "无需剪辑" does not hard-reject
+        idx = text.find(k)
+        before = text[max(0, idx-6):idx] if idx >= 0 else ""
+        if any(n in before for n in ("不涉及", "无需", "不用", "不要求", "没有", "不做")): continue
+        rejects.append(k)
     verdict = "REJECT" if rejects else ("PASS" if hits else "SKIP")
     return {"verdict": verdict, "hits": hits, "rejects": rejects}
 
-def remember(note):
-    with MEM.open("a", encoding="utf-8") as f:
-        f.write(json.dumps({"ts": int(time.time()), "note": note}, ensure_ascii=False) + "\n")
-    return "saved"
+def _mem_con():
+    import sqlite3
+    con = sqlite3.connect(BASE / "agent.db", timeout=10)
+    con.execute("CREATE TABLE IF NOT EXISTS memory(id INTEGER PRIMARY KEY, ts INTEGER, note TEXT)")
+    return con
 
-def recall(n=5):
-    if not MEM.exists(): return []
-    lines = MEM.read_text(encoding="utf-8").strip().splitlines()
-    return [json.loads(x)["note"] for x in lines[-n:]]
+def remember(note):
+    con = _mem_con()
+    con.execute("INSERT INTO memory(ts,note) VALUES(?,?)", (int(time.time()), note))
+    con.commit(); con.close(); return "saved"
+
+def recall(n=5, query=""):
+    con = _mem_con()
+    if query:
+        rows = con.execute("SELECT note FROM memory WHERE note LIKE ? ORDER BY id DESC LIMIT ?",
+                           (f"%{query}%", n)).fetchall()
+    else:
+        rows = con.execute("SELECT note FROM memory ORDER BY id DESC LIMIT ?", (n,)).fetchall()
+    con.close(); return [r[0] for r in rows]
 
 TOOLS = {
     "evaluate_job": lambda a: evaluate_job(a["text"]),
@@ -71,7 +94,7 @@ def check_cap():
     today = time.strftime("%Y-%m-%d")
     u = json.loads(USAGE.read_text()) if USAGE.exists() else {}
     if u.get("date") != today: u = {"date": today, "calls": 0}
-    if u["calls"] >= DAILY_LLM_CAP: raise SystemExit(f"daily LLM cap {DAILY_LLM_CAP} reached")
+    if u["calls"] >= DAILY_LLM_CAP: raise RuntimeError(f"daily LLM cap {DAILY_LLM_CAP} reached")
     u["calls"] += 1; USAGE.write_text(json.dumps(u))
 
 def llm_chat(messages, tools=None):
@@ -141,7 +164,7 @@ def run(task):
 
 if __name__ == "__main__":
     if not KEY:
-        print("missing OPENCODE_GO_KEY in .env"); sys.exit(1)
+        print("missing LLM_API_KEY in .env"); sys.exit(1)
     task = " ".join(sys.argv[1:]) or "介绍你自己"
     for s in run(task):
         print(json.dumps(s, ensure_ascii=False))

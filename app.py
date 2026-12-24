@@ -19,7 +19,7 @@ import main as agent
 DB = Path(__file__).parent / "agent.db"
 
 def db():
-    con = sqlite3.connect(DB)
+    con = sqlite3.connect(DB, timeout=10)
     con.row_factory = sqlite3.Row
     con.executescript("""
     CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
@@ -37,11 +37,8 @@ def get_list(con, key):
     return json.loads(row["value"]) if row else []
 
 def screen(con, text):
-    kw, rej = get_list(con, "keywords"), get_list(con, "hard_reject")
-    hits = [k for k in kw if k.lower() in text.lower()]
-    rejects = [k for k in rej if k in text]
-    verdict = "REJECT" if rejects else ("PASS" if hits else "SKIP")
-    return verdict, hits, rejects
+    r = agent.evaluate_job(text, get_list(con, "keywords"), get_list(con, "hard_reject"))
+    return r["verdict"], r["hits"], r["rejects"]
 
 PAGE = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -87,7 +84,7 @@ async function load(){
   <button class="ghost" onclick="delMem(${m.id})">删</button></p>`).join('')||'<small>暂无记忆</small>';
  $('hist').innerHTML=s.jobs.map(j=>`<div class="card"><span class="${j.verdict}">${j.verdict}</span>
   <small>${new Date(j.ts*1000).toLocaleString()}</small><br>${esc(j.text)}
-  <br><small>命中：${j.hits.join('、')||'无'}；硬拒：${j.rejects.join('、')||'无'}</small>
+  <br><small>命中：${esc(j.hits.join('、'))||'无'}；硬拒：${esc(j.rejects.join('、'))||'无'}</small>
   ${j.note?`<br>${esc(j.note)}`:''}
   <p><button class="ghost" onclick="delJob(${j.id})">删除这条</button></p></div>`).join('')||'<small>暂无记录</small>';
 }
@@ -97,7 +94,7 @@ $('go').onclick=async()=>{const text=$('jd').value.trim();if(!text)return;
  $('out').innerHTML='<div class="card">评估中…</div>';
  const r=await api('/api/evaluate',{text,useLlm:$('useLlm').checked});
  $('out').innerHTML=`<div class="card"><span class="${r.verdict}">${r.verdict}</span>
-  <br><small>命中：${r.hits.join('、')||'无'}；硬拒：${r.rejects.join('、')||'无'}</small>
+  <br><small>命中：${esc(r.hits.join('、'))||'无'}；硬拒：${esc(r.rejects.join('、'))||'无'}</small>
   ${r.note?`<br>${esc(r.note)}`:''}</div>`;load();};
 $('saveRules').onclick=async()=>{await api('/api/rules',{
  keywords:$('kw').value.split('\\n').map(x=>x.trim()).filter(Boolean),
@@ -134,7 +131,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers(); self.wfile.write(body)
     def do_POST(self):
-        data = getattr(self, "_data", None) or json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        origin = self.headers.get("Origin", "")
+        if origin and urlparse(origin).netloc != self.headers.get("Host", ""):
+            self.send_json({"error": "cross-origin rejected"}); return
+        _d = getattr(self, "_data", None)
+        data = _d if _d is not None else json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
         path = urlparse(self.path).path
         con = db()
         if path == "/api/evaluate":

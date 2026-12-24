@@ -27,3 +27,34 @@ check("db evaluate", tools["evaluate_job"]({"text": "智能体运营"})["verdict
 tools["remember"]({"note": "测试记忆"})
 check("db recall", "测试记忆" in tools["recall"]({"n": 5}))
 print("all tests passed")
+
+# --- round 2: protocol / guard / negation ---
+import harness, json as _json
+try:
+    harness.tool_shell({"command": "cat ../.env"}); check("shell blocks ../.env", False)
+except ValueError:
+    check("shell blocks ../.env", True)
+check("negation not rejected", main.evaluate_job("AI评测实习生，不涉及剪辑")["verdict"] == "PASS")
+check("reagent not agent", main.evaluate_job("reagent sales")["verdict"] == "SKIP")
+# multi-turn: mock llm, first turn tool call, second turn replay must keep order+ids
+_calls = []
+def fake_llm(messages, tools=None):
+    _calls.append([dict(m) for m in messages])
+    if len(_calls) == 1:
+        return {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "call_1", "type": "function",
+             "function": {"name": "remember", "arguments": '{"note": "喜欢深圳"}'}}]}
+    return {"role": "assistant", "content": "记好了"}
+_orig = harness.agent.llm_chat
+harness.agent.llm_chat = fake_llm
+con = harness.db()
+sid = con.execute("INSERT INTO sessions(ts,title) VALUES(0,'t')").lastrowid; con.commit()
+harness.chat(con, sid, "记住我喜欢深圳")
+harness.chat(con, sid, "我喜欢哪")
+harness.agent.llm_chat = _orig
+roles = [m["role"] for m in _calls[-1]]
+check("replay order user-assistant-tool-assistant-user",
+      roles[-5:] == ["user", "assistant", "tool", "assistant", "user"])
+check("replay tool_call_id kept",
+      any(m.get("tool_call_id") == "call_1" for m in _calls[-1]))
+con.close()
