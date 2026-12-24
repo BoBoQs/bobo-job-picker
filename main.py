@@ -57,9 +57,14 @@ def evaluate_job(text, kw=None, rej=None):
     import re as _re
     for k in rej:
         # check every occurrence; one affirmative hit hard-rejects
-        for mo in _re.finditer(_re.escape(k), text, _re.I):
-            before = text[max(0, mo.start()-6):mo.start()]
-            if any(n in before for n in ("不涉及", "无需", "不用", "不要求", "不需要", "不做", "非")):
+        pat = (r"\b" + _re.escape(k) + r"\b") if k.isascii() else _re.escape(k)
+        for mo in _re.finditer(pat, text, _re.I):
+            clause = _re.split(r"[，。；、！\n]", text[:mo.start()])[-1]
+            before = clause[-6:]
+            if any(before.endswith(n) or before.endswith(n + "做") or before.endswith(n + "的")
+                   for n in ("不涉及", "无需", "不用", "不要求", "不需要", "不做", "非必须")):
+                continue
+            if before.endswith(("不", "无", "免")):
                 continue
             rejects.append(k); break
     verdict = "REJECT" if rejects else ("PASS" if hits else "SKIP")
@@ -84,12 +89,6 @@ def remember(note):
         pass
     con.commit(); con.close()
     return {"remembered": note}
-def _remember_old(note):
-    con = _mem_con()
-    con.execute("INSERT INTO memory(ts,note) VALUES(?,?)", (int(time.time()), note))
-    try: con.execute("INSERT INTO memory_fts(note) VALUES(?)", (note,))
-    except Exception: pass
-    con.commit(); con.close(); return "saved"
 
 def recall(n=5, query=""):
     con = _mem_con()
@@ -121,7 +120,7 @@ def _check_cap_locked():
     u = json.loads(USAGE.read_text()) if USAGE.exists() else {}
     if u.get("date") != today: u = {"date": today, "calls": 0}
     if u["calls"] >= DAILY_LLM_CAP: raise RuntimeError(f"daily LLM cap {DAILY_LLM_CAP} reached")
-    u["calls"] += 1; USAGE.write_text(json.dumps(u))
+    u["calls"] += 1; tmp=USAGE.with_suffix(".tmp"); tmp.write_text(json.dumps(u)); tmp.replace(USAGE)
 
 def llm_chat(messages, tools=None):
     """Native function calling. Returns the assistant message dict."""

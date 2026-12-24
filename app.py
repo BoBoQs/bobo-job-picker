@@ -135,7 +135,20 @@ class Handler(BaseHTTPRequestHandler):
         if origin and urlparse(origin).netloc != self.headers.get("Host", ""):
             self.send_json({"error": "cross-origin rejected"}); return
         _d = getattr(self, "_data", None)
-        data = _d if _d is not None else json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        import hmac as _hmac
+        _tok = __import__("os").environ.get("AGENT_TOKEN", "")
+        if _tok and not _hmac.compare_digest(self.headers.get("X-Agent-Token", ""), _tok):
+            self.send_response(401); self.end_headers(); self.wfile.write(b'{"error":"unauthorized"}'); return
+        try:
+            _len = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            self.send_response(400); self.end_headers(); return
+        if _len < 0 or _len > 200000:
+            self.send_response(413); self.end_headers(); return
+        try:
+            data = _d if _d is not None else json.loads(self.rfile.read(_len) or b"{}")
+        except Exception:
+            self.send_response(400); self.end_headers(); return
         path = urlparse(self.path).path
         con = db()
         if path == "/api/evaluate":
@@ -145,6 +158,8 @@ class Handler(BaseHTTPRequestHandler):
             if data.get("useLlm") and agent.KEY:
                 try:
                     sem = agent.evaluate_job_semantic(text)
+                    if sem.get("verdict") in ("PASS", "SKIP", "REJECT"):
+                        verdict = sem["verdict"]
                     note = json.dumps(sem, ensure_ascii=False)
                 except Exception as e:
                     note = f"模型调用失败（{e}），以上为关键词判定。"
