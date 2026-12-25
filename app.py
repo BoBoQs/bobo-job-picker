@@ -69,18 +69,20 @@ def _host_allowed(header):
 
 def _request_origin_allowed(handler):
     host_header = handler.headers.get("Host", "")
-    if not _host_allowed(host_header):
-        return False
     origin = handler.headers.get("Origin", "")
     if origin:
         op = urlparse(origin)
         if op.scheme not in ("http", "https"):
             return False
+        # Behind a reverse proxy/tunnel the Host seen here is internal while
+        # Origin carries the public name; an explicitly allowed Origin host
+        # (AGENT_ALLOWED_HOSTS) is sufficient and still blocks cross-site posts.
+        if _host_allowed(op.netloc):
+            return True
         if op.netloc.lower() != host_header.strip().lower():
             return False
-        if not _host_allowed(op.netloc):
-            return False
-    return True
+        return _host_allowed(host_header)
+    return _host_allowed(host_header)
 
 def get_list(con, key):
     row = con.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
