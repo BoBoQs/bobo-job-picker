@@ -1459,7 +1459,7 @@ def chat(con, session_id, user_text, _lock_held=False, on_event=None, cancel_eve
 PAGE = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#f5f6f9">
-<title>帮我挑岗位</title>
+<title>啵啵挑岗</title>
 <style>
 :root{
  --bg:#f5f6f9;--ink:#12151c;--ink-2:#474f60;--ink-3:#848d9e;
@@ -1930,12 +1930,12 @@ footer{
 </style></head><body>
 <div class="top-wrap">
 <header>
- <div class="brand" id="brandToggle" role="button" tabindex="0" aria-label="帮我挑岗位状态">
+ <div class="brand" id="brandToggle" role="button" tabindex="0" aria-label="啵啵挑岗状态">
   <div class="mark" aria-hidden="true">
    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
   </div>
   <div class="brand-txt">
-   <span class="brand-name">帮我挑岗位</span>
+   <span class="brand-name">啵啵挑岗</span>
    <small id="mode">准备中</small>
   </div>
  </div>

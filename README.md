@@ -1,12 +1,12 @@
-# job-screen-agent
+# 啵啵挑岗（bobo-job-picker）
 
 一个最小可用的个人岗位筛选 agent（智能体）：模型自主决定调用工具，评估岗位、维护记忆、执行工作区文件/命令任务并回报依据。多文件模块化、零第三方 Python 依赖，支持 Linux / macOS（Python 3.10+；Windows 建议使用 WSL）。
 
 ## 快速开始
 
 ```bash
-git clone https://github.com/BoBoQs/job-screen-agent.git
-cd job-screen-agent
+git clone https://github.com/BoBoQs/bobo-job-picker.git
+cd bobo-job-picker
 python3 harness.py --open  # 打开 http://127.0.0.1:8765，聊天窗口直接派活（支持流式输出与随时停止）
 python3 eval.py            # 验基准筛选集：10/10
 python3 eval.py --ext      # 验扩展长 JD 筛选集：29/29

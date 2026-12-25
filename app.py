@@ -95,7 +95,7 @@ def screen(con, text):
 PAGE = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#f5f6f9">
-<title>筛选标准 · 帮我挑岗位</title>
+<title>筛选标准 · 啵啵挑岗</title>
 <style>
 :root{
  --bg:#f5f6f9;--ink:#12151c;--ink-2:#474f60;--ink-3:#848d9e;
