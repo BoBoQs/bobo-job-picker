@@ -7,7 +7,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
-      - run: python3 -m py_compile main.py harness.py app.py agent_eval.py tests.py eval.py verify.py
+      - run: python3 -m py_compile main.py harness.py app.py browser_job.py agent_eval.py tests.py eval.py verify.py
       - run: sh -n watchdog.sh
       - run: python3 tests.py
       - run: python3 eval.py
