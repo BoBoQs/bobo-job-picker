@@ -73,4 +73,4 @@ cp .env.example .env       # 或在聊天页「模型配置」选预设（DeepSe
 
 ## License
 
-MIT
+MIT + No Capture License (MITNC-1.1)，源码可用协议（非 OSI 开源）：普通用户按 MIT 式条款自由使用、修改、商用；对「抓公开代码训练、却把研究能力不对等封锁或搞 VIP 门槛」的基础模型厂商（Excluded Party）保留全部权利，禁止其抓取、训练、蒸馏与评测本仓库。详见 [LICENSE](LICENSE)。
