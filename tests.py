@@ -1912,6 +1912,208 @@ try:
         main.KEY = _m10_key
         _m10_con.close()
     print("Stage 6 (M9/W6/M10) tests passed")
+
+    # --- Stage 7 regressions: Browser CDP / Human Layer / Full Job-Hunting Parity ---
+    import browser_job as _bj
+
+    # 7.1 browser_bridge.mjs syntax + never-send-resume invariant
+    _bridge_path = _repo_s6 / "browser_bridge.mjs"
+    check("S7 browser_bridge.mjs exists", _bridge_path.exists())
+    if _node_s6:
+        _cp_br = subprocess.run([_node_s6, "--check", str(_bridge_path)],
+                                capture_output=True, text=True, timeout=10)
+        check("S7 browser_bridge.mjs passes node --check", _cp_br.returncode == 0)
+    _bridge_src = _bridge_path.read_text(encoding="utf-8")
+    check("S7 browser_bridge.mjs enforces double real-greet lock and resume guard",
+          "BOBO_ALLOW_REAL_GREET" in _bridge_src and "resume_guard" in _bridge_src
+          and "resumeSent: false" in _bridge_src and "checkExitGate" in _bridge_src)
+    check("S7 browser_job.NEVER_SEND_RESUME is True", _bj.NEVER_SEND_RESUME is True)
+
+    # 7.2 97-keyword preset table parity + markdown parser + 0 bare banned words
+    check("S7 FALLBACK_KEYWORDS has 97 preset keywords", len(_bj.FALLBACK_KEYWORDS) == 97)
+    _banned_bare = {"AI", "实习生", "新媒体", "数据标注", "AI训练师", "售前"}
+    check("S7 FALLBACK_KEYWORDS has 0 bare banned words",
+          not (_banned_bare & set(_bj.FALLBACK_KEYWORDS)))
+    _kw_md = _TMP_ROOT / "kw_test.md"
+    _kw_md.write_text(
+        "# 关键词表\n## 搜索关键词\n- AI评测工程师\n- ~~禁用词~~\n- 提示词优化 # note\n"
+        "## 关联词池\n- 方向_AI评测: 评测, badcase\n## 自定义硬拒词\n- 外包驻场\n",
+        encoding="utf-8",
+    )
+    _tbl = _bj.load_keyword_table(str(_kw_md))
+    check("S7 load_keyword_table parses search/anchors/custom rejects",
+          _tbl["keywords"] == ["AI评测工程师", "提示词优化"]
+          and _tbl["custom_hard_rejects"] == ["外包驻场"])
+
+    # 7.3 Strict 9-category hard-reject + salary/city/edu/exp/headhunter + relevance min_score=1.0
+    _good_job = {
+        "title": "AI评测实习生",
+        "salary": "200-250元/天",
+        "tags": ["深圳", "经验不限", "大专"],
+        "company": "星辰智能科技",
+        "address": "深圳南山区科技园",
+        "bossName": "陈女士",
+        "bossTitle": "产品负责人",
+        "desc": "负责大模型效果评估、badcase分析与提示词调优，欢迎大专及以上应届生。",
+    }
+    _ev_good = _bj.evaluate_job_strict(_good_job, kw="AI评测", min_score=1.0)
+    check("S7 strict eval passes quality Shenzhen AI eval job",
+          _ev_good["pass"] is True and _ev_good["verdict"] == "PASS"
+          and _ev_good["relevance"]["score"] >= 1.0)
+    for _lbl7, _mut in [
+        ("low salary day", {"salary": "100-120元/天"}),
+        ("low salary month", {"salary": "4-5K"}),
+        ("non-shenzhen", {"tags": ["广州", "大专"], "address": "广州天河"}),
+        ("bachelor required", {"tags": ["深圳", "本科"]}),
+        ("experience 1-3y", {"tags": ["深圳", "1-3年", "大专"]}),
+        ("editing", {"title": "AIGC视频剪辑专员"}),
+        ("language", {"desc": "负责大模型评测，要求英语六级CET-6口语流利"}),
+        ("live streaming", {"title": "AI直播中控运营"}),
+        ("data labeling", {"title": "AI数据标注专员"}),
+        ("fake ai trainer", {"title": "AI训练师", "desc": "负责图像拉框标注计件作业"}),
+        ("new media", {"title": "小红书新媒体运营"}),
+        ("BIM major", {"title": "BIM智能建造助理"}),
+        ("HR", {"title": "招聘专员HRBP"}),
+        ("sales/cs", {"title": "售前客服专员"}),
+        ("headhunter", {"bossTitle": "人才经纪人"}),
+        ("insurance", {"company": "平安人寿深圳分公司"}),
+    ]:
+        _j = {**_good_job, **_mut}
+        _ev_bad = _bj.evaluate_job_strict(_j, kw="AI评测", min_score=1.0)
+        check(f"S7 strict eval rejects {_lbl7}", _ev_bad["pass"] is False and _ev_bad["verdict"] == "REJECT")
+
+    _irrel_job = {
+        **_good_job,
+        "title": "行政前台助理",
+        "desc": "负责日常办公接待与会议室安排，深圳南山。",
+    }
+    _ev_irr = _bj.evaluate_job_strict(_irrel_job, kw="AI评测", min_score=1.0)
+    check("S7 strict eval rejects/skips irrelevant role", _ev_irr["pass"] is False)
+
+    # 7.4 Greeting validator + per-job generator retry (mocked LLM)
+    _valid_g = (
+        "您好，陈女士，我现在正在深圳求职，岗位要求的时间我都能接受。"
+        "平时一直在做大模型效果评估、badcase梳理和提示词调优，也搭过自动化测试工作流来定位输出问题。"
+        "我看岗位的要求自己能够对上，想和您聊一聊这个岗位，您看可以吗？"
+    )
+    check("S7 validate_greeting passes valid greeting", _bj.validate_greeting(_valid_g) == [])
+    check("S7 validate_greeting catches forbidden/resume/short/no-question",
+          bool(_bj.validate_greeting("你好，我精通本科技能，已发送简历。")))
+
+    _bj_con = harness.db()
+    _bj_orig_key = main.KEY
+    _bj_orig_llm = main.llm_chat
+    _bj_orig_gate = _bj.check_exit_gate
+    _bj_orig_cdp = _bj.check_cdp_endpoint
+    _bj_orig_busy = _bj.check_boss_run_busy
+    _bj_orig_bridge = _bj._call_bridge
+    try:
+        _bj_tools = harness.make_tools(_bj_con, 909)
+        for _tn in (
+            "browser_check_gate", "browser_natural_action", "browser_search_jobs",
+            "browser_read_job_detail", "job_screen_strict", "job_generate_greeting",
+            "browser_send_greeting", "job_pipeline_run",
+        ):
+            check(f"S7 harness exposes {_tn}", _tn in _bj_tools)
+
+        main.remember("平时做大模型效果评估、badcase分析与提示词调优，熟悉工作流自动化。", con=_bj_con)
+        main.KEY = "s7-mock-key"
+        _g_tries = {"n": 0}
+        def _mock_greet_llm(messages, tools=None):
+            _g_tries["n"] += 1
+            if _g_tries["n"] == 1:
+                return {"role": "assistant", "content": "太短不合规"}
+            return {"role": "assistant", "content": _valid_g}
+        main.llm_chat = _mock_greet_llm
+        _gr = _bj_tools["job_generate_greeting"](_good_job)
+        check("S7 job_generate_greeting retries invalid draft and passes",
+              _gr.get("ok") is True and _gr.get("tries") == 2 and _gr.get("resume_sent") is False)
+
+        # 7.5 Fail-closed exit gate & boss-run busy guard
+        _bj.check_boss_run_busy = lambda: {"busy": True, "pids": [{"pid": 12345, "cmd": "node boss-run.mjs"}]}
+        _bj.check_exit_gate = lambda *a, **k: {"ok": True, "code": "200", "proxy": "http://127.0.0.1:18088"}
+        _bj.check_cdp_endpoint = lambda *a, **k: {"ok": True, "cdp_url": "http://127.0.0.1:9223", "browser": "Chrome"}
+        _busy_res = _bj_tools["browser_search_jobs"]({"keyword": "AI评测"})
+        check("S7 boss-run busy blocks browser_search_jobs",
+              _busy_res.get("ok") is False and _busy_res.get("blocked") == "boss_run_active")
+
+        _bj.check_boss_run_busy = lambda: {"busy": False, "pids": []}
+        _bj.check_exit_gate = lambda *a, **k: {"ok": False, "code": "000", "proxy": "http://127.0.0.1:18088"}
+        _gate_res = _bj_tools["browser_search_jobs"]({"keyword": "AI评测"})
+        check("S7 failed exit gate blocks browser_search_jobs fail-closed",
+              _gate_res.get("ok") is False and _gate_res.get("blocked") == "exit_gate_failed")
+
+        # 7.6 Double-locked browser_send_greeting (dry_run + env lock) & full dry-run pipeline
+        _bj.check_exit_gate = lambda *a, **k: {"ok": True, "code": "200", "proxy": "http://127.0.0.1:18088"}
+        os.environ.pop("BOBO_ALLOW_REAL_GREET", None)
+        _bridge_called = []
+        def _mock_bridge(payload, timeout=120, cancel_event=None):
+            _bridge_called.append(payload)
+            act = payload.get("action")
+            if act == "natural_action":
+                rec = list(payload.get("recentActions") or [])
+                cand = [x for x in _bj.NATURAL_ACTIONS if x not in rec][0]
+                return {"ok": True, "action": cand, "recentActions": (rec + [cand])[-5:]}
+            if act == "search_jobs":
+                return {
+                    "ok": True, "keyword": payload["keyword"], "searchMode": "type",
+                    "searchStats": {"total": 1, "typed": 1, "lastMode": "type"},
+                    "recentActions": ["idle_wander"], "actionsTaken": ["idle_wander"],
+                    "cards": [
+                        {"title": "AI评测实习生", "href": "https://www.zhipin.com/job_detail/demo1.html",
+                         "salary": "200-250元/天", "tags": ["深圳", "大专"], "company": "星辰智能科技", "location": "深圳南山"},
+                        {"title": "短视频剪辑实习生", "href": "https://www.zhipin.com/job_detail/demo2.html",
+                         "salary": "200-250元/天", "tags": ["深圳", "大专"], "company": "某传媒", "location": "深圳南山"},
+                    ],
+                }
+            if act == "read_job_detail":
+                return {
+                    "ok": True, "detail": _good_job,
+                    "recentActions": ["idle_wander", "blank_hover_pause"],
+                    "actionsTaken": ["blank_hover_pause"],
+                }
+            raise AssertionError(f"unexpected real send bridge call: {act}")
+        _bj._call_bridge = _mock_bridge
+
+        # Attempt send with dry_run=False & confirm_real_send=True but NO BOBO_ALLOW_REAL_GREET=1 -> MUST stay locked
+        _locked_send = _bj_tools["browser_send_greeting"]({
+            "href": "https://www.zhipin.com/job_detail/demo1.html",
+            "greeting": _valid_g, "title": "AI评测实习生", "company": "星辰智能科技",
+            "boss_name": "陈女士", "salary": "200-250元/天",
+            "dry_run": False, "confirm_real_send": True,
+        })
+        check("S7 real greet stays locked without BOBO_ALLOW_REAL_GREET=1",
+              _locked_send.get("ok") is True and _locked_send.get("dry_run") is True
+              and _locked_send.get("sent") is False and _locked_send.get("resume_sent") is False
+              and not _bridge_called)
+
+        # Persistent 5-step non-repeating natural action window
+        _seen_5 = []
+        for _ in range(5):
+            _na = _bj_tools["browser_natural_action"]({})
+            _seen_5.append(_na["action"])
+        check("S7 5 consecutive natural actions have 0 repeats", len(set(_seen_5)) == 5)
+
+        # Full pipeline dry_run
+        _pipe = _bj_tools["job_pipeline_run"]({
+            "keywords": ["AI评测"], "max_keywords": 1, "max_details": 2,
+            "max_greets": 1, "dry_run": True, "ignore_window": True,
+        })
+        check("S7 job_pipeline_run dry-run completes full chain with 0 real sends",
+              _pipe.get("ok") is True and _pipe.get("dry_run") is True
+              and _pipe.get("never_send_resume") is True
+              and _pipe.get("cards_seen") == 2 and _pipe.get("details_read") == 1
+              and _pipe.get("passed_count") == 1 and _pipe.get("greeted_count") == 0
+              and _pipe.get("dry_run_previews") == 1)
+    finally:
+        main.KEY = _bj_orig_key
+        main.llm_chat = _bj_orig_llm
+        _bj.check_exit_gate = _bj_orig_gate
+        _bj.check_cdp_endpoint = _bj_orig_cdp
+        _bj.check_boss_run_busy = _bj_orig_busy
+        _bj._call_bridge = _bj_orig_bridge
+        _bj_con.close()
+    print("Stage 7 (Browser CDP / Human Layer / Full Job-Hunting) tests passed")
 finally:
     for _k, _v in _ORIG_MAIN.items():
         setattr(main, _k, _v)

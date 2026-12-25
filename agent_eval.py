@@ -224,6 +224,33 @@ def _():
     kept2, summary2 = harness.compact_history(single, max_messages=40, max_chars=24000)
     assert len(kept2) <= 40 and summary2 and "called tools" in summary2, (len(kept2), summary2)
 
+@case("browser job tools: strict screen + double-locked dry-run greeting")
+def _():
+    valid_g = (
+        "您好，陈女士，我现在正在深圳求职，岗位要求的时间我都能接受。"
+        "平时一直在做大模型效果评估、badcase梳理和提示词调优，也搭过自动化测试工作流。"
+        "我看岗位的要求自己能够对上，想和您聊一聊这个岗位，您看可以吗？"
+    )
+    outs, _ = run_case([
+        tool_call("job_screen_strict", {
+            "title": "AI评测实习生", "salary": "200-250元/天",
+            "tags": ["深圳", "大专"], "company": "星辰智能", "address": "深圳南山",
+            "desc": "负责大模型评测与提示词优化", "keyword": "AI评测",
+        }, cid="b1"),
+        tool_call("browser_send_greeting", {
+            "href": "https://www.zhipin.com/job_detail/eval_demo.html",
+            "greeting": valid_g, "title": "AI评测实习生", "company": "星辰智能",
+            "boss_name": "陈女士", "salary": "200-250元/天",
+            "dry_run": False, "confirm_real_send": True,
+        }, cid="b2"),
+        {"role": "assistant", "content": "已预演筛选和打招呼校验，未真发消息也未发简历。"},
+    ], ["评估这个岗位并预演打招呼"])
+    tsteps = [s for s in outs[0]["steps"] if "tool" in s]
+    assert [s["tool"] for s in tsteps] == ["job_screen_strict", "browser_send_greeting"], tsteps
+    assert tsteps[0]["result"]["verdict"] == "PASS", tsteps[0]
+    assert tsteps[1]["result"]["dry_run"] is True and tsteps[1]["result"]["sent"] is False, tsteps[1]
+    assert tsteps[1]["result"]["resume_sent"] is False, tsteps[1]
+
 def live():
     """Real-model eval: needs LLM_API_KEY. Checks 5 core end-to-end scenarios."""
     import main

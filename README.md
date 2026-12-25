@@ -26,7 +26,9 @@ cp .env.example .env       # 或在聊天页「模型配置」选预设（DeepSe
 
 | 文件 | 职责 |
 |---|---|
-| `harness.py` | 推荐主入口：聊天窗口（SSE 流式输出 `/api/chat/stream` + 中途停止 `/api/chat/cancel` + 规则页挂载 `/rules` + 后台定时任务调度器 + 全套工具） |
+| `harness.py` | 推荐主入口：聊天窗口（SSE 流式输出 `/api/chat/stream` + 中途停止 `/api/chat/cancel` + 规则页挂载 `/rules` + 后台定时任务调度器 + 全套工具含浏览器求职工具） |
+| `browser_job.py` | 浏览器操控与全链路求职工具模块（出口硬门禁、CDP 9223 接入、`boss-run` 互斥、9 大类硬拒 + 97 词 8 方向 `min_score=1.0` 筛选、单岗招呼语生成与质检、双锁打招呼与全流程编排，绝不发简历） |
+| `browser_bridge.mjs` | Node.js CDP + 拟人层桥接（复用 `human.mjs` 的 `ghost-cursor` 贝塞尔轨迹、逐字打字、缓动滚动、5 步不重复动作池与风控/配额熔断） |
 | `app.py` | 规则、记忆与评估历史独立 Web 页（不含聊天循环与定时任务执行器） |
 | `main.py` | 核心模块：关键词/语义两阶段筛选、SQLite FTS5 记忆、脱敏、每日额度与 token 计费、`llm_chat`/`llm_chat_stream` 及 CLI 入口 |
 | `demo.html` | 纯浏览器离线单页演示（无后端，与 `main.py` 规则一致） |
@@ -37,7 +39,7 @@ cp .env.example .env       # 或在聊天页「模型配置」选预设（DeepSe
 ## 它做了什么
 
 - **流式工具调用循环**：支持零依赖 SSE 打字机流式输出与一键停止（联动终止子进程组），按会话加互斥锁防止并发竞态；单轮 12 步内自动中途压缩防止上下文爆窗，达上限后自动做无工具收尾总结。
-- **完备工具集**：模型可自主调用 `evaluate_job` / `evaluate_job_deep`（两阶段岗位评估，实时读取数据库生效规则）、`list_jobs`、`rules_get`、`remember`（自动去重）/ `recall` / `forget`、`plan*`（未完成计划在长会话压缩后保活）、`schedule*`、`read_file`（支持分页/GBK/二进制保护）、`write_file`、`edit_file`、`search_files`、`list_files`、`shell`（受限白名单命令）、`fetch_url`（SSRF 防护 + 双栈降级 + gzip/GBK/HTML 反转义）。
+- **完备工具集**：模型可自主调用 `evaluate_job` / `evaluate_job_deep`（两阶段岗位评估，实时读取数据库生效规则）、`list_jobs`、`rules_get`、`remember`（自动去重）/ `recall` / `forget`、`plan*`（未完成计划在长会话压缩后保活）、`schedule*`、`read_file`（支持分页/GBK/二进制保护）、`write_file`、`edit_file`、`search_files`、`list_files`、`shell`（受限白名单命令）、`fetch_url`（SSRF 防护 + 双栈降级 + gzip/GBK/HTML 反转义），以及**浏览器全链路求职工具** `browser_check_gate`、`browser_natural_action`、`browser_search_jobs`、`browser_read_job_detail`、`job_screen_strict`、`job_generate_greeting`、`browser_send_greeting`、`job_pipeline_run`（连 CDP 9223、分流口 `127.0.0.1:18088` 出口硬门禁、`boss-run` 并发互斥、复用 `human.mjs` 拟人层与 5 步不重复动作池、沿用 9 大类硬拒与 97 词 8 方向 `min_score=1.0` 门槛、单岗独立生成并校验招呼语、绝不发简历，且真实打招呼默认双锁关闭，需显式开启 `BOBO_ALLOW_REAL_GREET=1` 与 `confirm_real_send=true`）。
 - **规则文件** `RULES.md` 与 `agent.db`：精品岗关键词、硬拒清单（剪辑/语种/直播运营/数据标注/新媒体泛运营/BIM）、不编造、成本敏感；在 `/rules` 修改后立即同步生效于关键词筛选、语义复核与聊天系统提示词。
 - **防注入与安全**：岗位描述/文件/网页/工具结果/记忆/历史摘要均标记为数据而非指令（`<memory_data>` / `<earlier_summary>` 数据边界）；工具结果走 `role: tool` 通道且落库前先脱敏后截断；抓取工具拒绝本地文件与内网地址（含 CGNAT/IPv4-mapped/NAT64/6to4/Teredo 过渡地址）并固定已校验 IP 防 DNS rebinding；页面输出转义防 XSS；跨站请求与非法 `Host` 被拒（回环模式仅允许 `127.0.0.1` / `localhost` / `::1`，自定义部署用 `AGENT_ALLOWED_HOSTS` 或 `--host` 显式放行，403 先于 401）；`shell` 使用 `shell=False`、逐命令选项白名单（未知短/长选项与缩写一律拒绝，如 `--compress-program`、`--output`、`--files0-from`、`-t`/`--target-directory`、`-r/-R/-L`、`--reference`、`-f/--file` 等）与工作区路径 `resolve()` 校验，引号外元字符与控制字符直接拒绝并白名单化环境变量（不泄漏密钥），不会跟随预置符号链接越界。它不是完整 OS 沙箱，需要完整隔离请放进容器。
 - **鉴权与并发保护**：设置 `AGENT_TOKEN` 后所有 `/api/*` GET/POST 都要求 `X-Agent-Token`（常量时间比较，返回 401/403/400/413），页面顶部有令牌输入框并自动携带；`--host 0.0.0.0` 等非回环地址强制要求令牌；响应附带 `nosniff` / `DENY` / CSP 等安全头；HTTP 服务限制最大并发 32 线程，运行期数据文件（`agent.db` / `usage.json` / `trace.jsonl` / `eval.jsonl`）默认收紧为 `0600` 权限。
