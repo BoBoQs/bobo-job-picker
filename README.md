@@ -62,10 +62,10 @@ cp .env.example .env       # 或在聊天页「模型配置」选预设（DeepSe
 <table>
 <tr>
 <td align="center" width="140"><img src="https://github.com/BoBoQs.png" width="96" height="96" alt="BoBoQs"/><br/><b>BoBoQs</b><br/>主导与验收</td>
-<td align="center" width="140"><img src="assets/avatars/zili.svg" width="96" height="96" alt="紫黎"/><br/><b>紫黎（Muse）</b><br/>调度与发布</td>
-<td align="center" width="140"><img src="assets/avatars/helium.svg" width="96" height="96" alt="Helium"/><br/><b>Helium（Gemini）</b><br/>审计与定标</td>
-<td align="center" width="140"><img src="assets/avatars/deepseek.svg" width="96" height="96" alt="DeepSeek"/><br/><b>DeepSeek V4.1 Flash</b><br/>施工</td>
-<td align="center" width="140"><img src="assets/avatars/neon.svg" width="96" height="96" alt="Neon"/><br/><b>Neon（Gemini）</b><br/>审查与设计</td>
+<td align="center" width="140"><img src="assets/avatars/zili.png" width="96" height="96" alt="紫黎"/><br/><b>紫黎（Muse）</b><br/>调度与发布</td>
+<td align="center" width="140"><img src="assets/avatars/helium.png" width="96" height="96" alt="Helium"/><br/><b>Helium（Gemini）</b><br/>审计与定标</td>
+<td align="center" width="140"><img src="assets/avatars/deepseek.png" width="96" height="96" alt="DeepSeek"/><br/><b>DeepSeek V4.1 Flash</b><br/>施工</td>
+<td align="center" width="140"><img src="assets/avatars/neon.png" width="96" height="96" alt="Neon"/><br/><b>Neon（Gemini）</b><br/>审查与设计</td>
 </tr>
 </table>
 
