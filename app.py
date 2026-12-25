@@ -91,48 +91,263 @@ def screen(con, text):
     return r["verdict"], r["hits"], r["rejects"]
 
 PAGE = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>岗位筛选 Agent</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#f4f5f8">
+<title>规则与记忆 · Job Agent</title>
 <style>
-body{font-family:system-ui,sans-serif;max-width:720px;margin:0 auto;padding:20px 16px;color:#1c1c28;background:#fafaff}
-h1{font-size:22px} h2{font-size:16px;margin-top:28px}
-textarea,input{width:100%;box-sizing:border-box;padding:10px;border:1px solid #d8d8e8;border-radius:10px;font-size:14px}
-button{padding:10px 18px;border:none;border-radius:10px;background:#6c5ce7;color:#fff;font-size:15px;cursor:pointer}
-button.ghost{background:#eceaff;color:#4433aa;padding:6px 12px;font-size:13px}
-.card{background:#fff;border:1px solid #e4e4f2;border-radius:14px;padding:14px;margin:10px 0}
-.PASS{color:#1d9e63;font-weight:700}.REJECT{color:#e5484d;font-weight:700}.SKIP{color:#e8930c;font-weight:700}
-small{color:#888} .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+:root{
+ --bg:#f4f5f8;--ink:#12151c;--ink-2:#495060;--ink-3:#8790a0;
+ --accent:#2f54eb;--accent-d:#2243cf;--accent-soft:rgba(47,84,235,.09);--accent-ring:rgba(47,84,235,.22);
+ --danger:#c83e3b;--danger-soft:rgba(200,62,59,.08);
+ --hairline:rgba(18,21,28,.07);
+ --glass:linear-gradient(180deg,rgba(255,255,255,.84) 0%,rgba(255,255,255,.66) 100%);
+ --glass-card:rgba(255,255,255,.86);
+ --glass-shadow:0 0 0 1px rgba(18,21,28,.055),0 12px 32px -8px rgba(18,21,28,.085),inset 0 1px 0 rgba(255,255,255,.94);
+ --card-shadow:0 0 0 1px rgba(18,21,28,.05),0 6px 20px -6px rgba(18,21,28,.055),inset 0 1px 0 rgba(255,255,255,.9);
+ --spring:cubic-bezier(.22,1,.36,1);
+ --dur:480ms;--dur-fast:220ms;
+ --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace;
+}
+@supports (transition-timing-function:linear(0,1)){
+ :root{--spring:linear(0,0.22 6%,0.43 13%,0.62 21%,0.77 30%,0.87 41%,0.94 54%,0.98 69%,0.996 84%,1);}
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{
+ margin:0;min-height:100dvh;color:var(--ink);
+ font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;
+ -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;
+ background:
+  radial-gradient(640px 320px at 50% -8%,rgba(47,84,235,.065) 0%,transparent 72%),
+  var(--bg);
+}
+button,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer;border:none;background:none;padding:0}
+svg{display:block;flex:none}
+
+.top-wrap{
+ position:sticky;top:0;z-index:20;
+ padding:calc(10px + env(safe-area-inset-top)) 12px 0;
+}
+header{
+ max-width:740px;margin:0 auto;height:52px;padding:0 10px;
+ display:flex;align-items:center;gap:8px;border-radius:18px;
+ background:var(--glass);
+ backdrop-filter:blur(26px) saturate(1.85);-webkit-backdrop-filter:blur(26px) saturate(1.85);
+ border:1px solid rgba(255,255,255,.78);
+ box-shadow:var(--glass-shadow);
+}
+#backRow{margin:0;flex:none}
+.back-btn{
+ width:34px;height:34px;border-radius:11px;display:grid;place-items:center;
+ color:var(--ink-2);text-decoration:none;
+ transition:background var(--dur-fast) var(--spring),color var(--dur-fast) var(--spring),transform var(--dur-fast) var(--spring);
+}
+.back-btn:hover{background:rgba(18,21,28,.055);color:var(--ink)}
+.back-btn:active{transform:scale(.92)}
+.head-title{min-width:0;margin-right:auto;display:flex;flex-direction:column;gap:1px}
+.head-title h1{margin:0;font-size:15px;font-weight:650;letter-spacing:-.015em;line-height:1.15}
+#mode{
+ font-size:11.5px;color:var(--ink-3);line-height:1.2;
+ display:flex;align-items:center;gap:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+#mode::before{content:"";width:5.5px;height:5.5px;border-radius:50%;background:#a8b0be;flex:none;transition:background var(--dur) var(--spring)}
+#mode[data-state="ready"]::before{background:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+#mode[data-state="ready"]{color:var(--ink-2)}
+#token{
+ width:112px;padding:7px 10px;border-radius:11px;font-size:12.5px;outline:none;
+ background:rgba(18,21,28,.045);border:1px solid transparent;color:var(--ink);
+ transition:background var(--dur-fast) var(--spring),border-color var(--dur-fast) var(--spring),box-shadow var(--dur-fast) var(--spring);
+}
+#token:focus{background:#fff;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+
+main{
+ max-width:740px;margin:0 auto;
+ padding:18px 14px calc(36px + env(safe-area-inset-bottom));
+ display:flex;flex-direction:column;gap:22px;
+}
+section{display:flex;flex-direction:column;gap:10px}
+h2{
+ margin:0;padding:0 4px;font-size:13px;font-weight:600;color:var(--ink-3);
+ letter-spacing:.03em;
+}
+.card{
+ background:var(--glass-card);border:1px solid rgba(255,255,255,.86);
+ border-radius:20px;padding:15px;box-shadow:var(--card-shadow);
+ animation:springIn var(--dur) var(--spring) both;
+}
+#standaloneNotice{font-size:13px;color:var(--ink-2);line-height:1.6}
+
+textarea,input[type="text"],input[type="number"],.field{
+ width:100%;padding:10px 12px;border-radius:13px;font-size:14px;line-height:1.55;outline:none;
+ background:rgba(244,245,248,.82);border:1px solid var(--hairline);color:var(--ink);
+ transition:border-color var(--dur-fast) var(--spring),box-shadow var(--dur-fast) var(--spring),background var(--dur-fast) var(--spring);
+}
+textarea{resize:vertical}
+textarea:focus,input:focus{background:#fff;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.field-label{display:block;font-size:12.5px;font-weight:600;color:var(--ink-2);margin:0 0 6px 2px}
+.rules-grid{display:grid;grid-template-columns:1fr;gap:12px}
+
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.bar{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-top:12px}
+
+.btn-primary{
+ padding:9px 18px;border-radius:12px;font-size:13.5px;font-weight:600;
+ background:var(--accent);color:#fff;
+ box-shadow:0 8px 18px -5px rgba(47,84,235,.42);
+ transition:background var(--dur-fast) var(--spring),transform var(--dur-fast) var(--spring);
+}
+.btn-primary:hover{background:var(--accent-d)}
+.btn-primary:active{transform:scale(.96)}
+
+button.ghost{
+ padding:7px 12px;border-radius:10px;font-size:12.5px;font-weight:500;
+ background:rgba(18,21,28,.055);color:var(--ink-2);
+ transition:background var(--dur-fast) var(--spring),color var(--dur-fast) var(--spring),transform var(--dur-fast) var(--spring);
+}
+button.ghost:hover{background:rgba(18,21,28,.09);color:var(--ink)}
+button.ghost:active{transform:scale(.95)}
+button.ghost.danger:hover{background:var(--danger-soft);color:var(--danger)}
+
+.toggle{
+ display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--ink-2);cursor:pointer;user-select:none;
+}
+.toggle input{
+ appearance:none;-webkit-appearance:none;width:36px;height:21px;border-radius:999px;margin:0;padding:0;
+ background:rgba(18,21,28,.14);border:none;position:relative;cursor:pointer;flex:none;
+ transition:background var(--dur-fast) var(--spring);
+}
+.toggle input::after{
+ content:"";position:absolute;top:2.5px;left:2.5px;width:16px;height:16px;border-radius:50%;
+ background:#fff;box-shadow:0 2px 6px rgba(18,21,28,.22);
+ transition:transform var(--dur) var(--spring);
+}
+.toggle input:checked{background:var(--accent)}
+.toggle input:checked::after{transform:translateX(15px)}
+
+.list{display:flex;flex-direction:column}
+.list-item{
+ display:flex;align-items:center;gap:10px;padding:10px 2px;
+ border-bottom:1px solid var(--hairline);font-size:13.5px;line-height:1.5;
+}
+.list-item:first-child{padding-top:2px}
+.list-item:last-child{border-bottom:none;padding-bottom:2px}
+.list-main{flex:1;min-width:0;word-break:break-word;color:var(--ink)}
+.list-meta{font-size:12px;color:var(--ink-3);font-family:var(--mono)}
+.empty-note{font-size:13px;color:var(--ink-3);padding:4px 2px}
+
+.badge{
+ display:inline-flex;align-items:center;padding:3px 10px;border-radius:999px;
+ font-size:12px;font-weight:650;letter-spacing:.03em;
+}
+.PASS{color:var(--accent);background:var(--accent-soft)}
+.REJECT{color:var(--danger);background:var(--danger-soft)}
+.SKIP{color:var(--ink-2);background:rgba(18,21,28,.065)}
+
+.job-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+.job-text{font-size:14px;line-height:1.6;color:var(--ink);margin:0 0 8px;word-break:break-word}
+.job-meta{font-size:12.5px;color:var(--ink-3);line-height:1.55}
+.job-note{margin-top:8px;padding:8px 11px;border-radius:11px;background:rgba(244,245,248,.85);font-size:13px;color:var(--ink-2);line-height:1.55}
+.job-foot{margin-top:10px;display:flex;justify-content:flex-end}
+#out .card{margin-top:10px}
+#hist{display:flex;flex-direction:column;gap:10px}
+#ruleMsg{font-size:12.5px;color:var(--accent);font-weight:500}
+.add-row{display:flex;gap:8px;align-items:center;margin-top:12px;padding-top:12px;border-top:1px solid var(--hairline)}
+.add-row input{margin:0}
+#schedEvery{width:76px;text-align:center;flex:none}
+.unit{font-size:12px;color:var(--ink-3);flex:none}
+
+@keyframes springIn{
+ from{opacity:0;transform:translateY(8px) scale(.99)}
+ to{opacity:1;transform:none}
+}
+@media(min-width:680px){
+ .top-wrap{padding-top:14px}
+ header{height:56px;border-radius:20px}
+ #token{width:150px}
+ main{padding:24px 16px 48px}
+ .rules-grid{grid-template-columns:1fr 1fr;gap:14px}
+}
+@media(prefers-reduced-motion:reduce){
+ *,*::before,*::after{animation:none !important;transition-duration:.01ms !important}
+}
 </style></head><body>
-<h1>岗位筛选 Agent</h1><p id="backRow"><a href="/">← 回聊天窗口</a></p>
-<div id="standaloneNotice" class="card" style="display:none"></div>
-<p class="row"><small id="mode"></small><input id="token" type="password" placeholder="访问令牌(可选)" style="max-width:180px"></p>
-<textarea id="jd" rows="4" placeholder="粘贴岗位描述，例如：AI评测实习生 深圳南山 大模型评测与提示词优化 180元/天"></textarea>
-<p class="row"><button id="go">评估这个岗位</button>
-<label><input type="checkbox" id="useLlm" style="width:auto"> 用模型给书面结论（需密钥）</label></p>
-<div id="out"></div>
+<div class="top-wrap">
+<header>
+ <p id="backRow"><a class="back-btn" href="/" aria-label="返回聊天" title="返回聊天">
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+ </a></p>
+ <div class="head-title">
+  <h1>规则与记忆</h1>
+  <small id="mode">加载中</small>
+ </div>
+ <input id="token" type="password" placeholder="访问令牌">
+</header>
+</div>
 
-<h2>筛选规则（可编辑，保存即生效）</h2>
-<div class="card"><b>对口关键词</b>（每行一个）<textarea id="kw" rows="6"></textarea>
-<p><b>硬拒清单</b>（每行一个）</p><textarea id="rej" rows="4"></textarea>
-<p><button class="ghost" id="saveRules">保存规则</button> <small id="ruleMsg"></small></p></div>
+<main>
+ <div id="standaloneNotice" class="card" style="display:none"></div>
 
-<h2>定时任务（最短 5 分钟）</h2>
-<div class="card"><div id="sched"></div>
-<p class="row"><input id="schedTask" placeholder="定时任务内容" style="flex:1">
-<input id="schedEvery" type="number" min="5" value="60" style="width:90px">
-<button class="ghost" id="addSched">添加</button></p></div>
+ <section>
+  <h2>快速评估</h2>
+  <div class="card">
+   <textarea id="jd" rows="3" placeholder="粘贴岗位描述，例如：AI评测实习生 深圳南山 大模型评测与提示词优化 180元/天"></textarea>
+   <div class="bar">
+    <label class="toggle"><input type="checkbox" id="useLlm"><span>模型复核</span></label>
+    <button class="btn-primary" id="go">评估岗位</button>
+   </div>
+   <div id="out"></div>
+  </div>
+ </section>
 
-<h2>记忆（可编辑）</h2>
-<div class="card"><div id="mem"></div>
-<p class="row"><input id="newMem" placeholder="加一条记忆" style="flex:1">
-<button class="ghost" id="addMem">添加</button></p></div>
+ <section>
+  <h2>筛选规则</h2>
+  <div class="card">
+   <div class="rules-grid">
+    <div><span class="field-label">对口关键词（每行一项）</span><textarea id="kw" rows="6"></textarea></div>
+    <div><span class="field-label">硬拒清单（每行一项）</span><textarea id="rej" rows="6"></textarea></div>
+   </div>
+   <div class="bar">
+    <small id="ruleMsg"></small>
+    <button class="btn-primary" id="saveRules">保存规则</button>
+   </div>
+  </div>
+ </section>
 
-<h2>评估历史</h2><div id="hist"></div>
+ <section>
+  <h2>定时任务</h2>
+  <div class="card">
+   <div id="sched" class="list"></div>
+   <div class="add-row">
+    <input class="field" id="schedTask" placeholder="任务内容" style="flex:1">
+    <input class="field" id="schedEvery" type="number" min="5" value="60">
+    <span class="unit">分</span>
+    <button class="ghost" id="addSched">添加</button>
+   </div>
+  </div>
+ </section>
+
+ <section>
+  <h2>长期记忆</h2>
+  <div class="card">
+   <div id="mem" class="list"></div>
+   <div class="add-row">
+    <input class="field" id="newMem" placeholder="新增一条偏好或背景记忆" style="flex:1">
+    <button class="ghost" id="addMem">添加</button>
+   </div>
+  </div>
+ </section>
+
+ <section>
+  <h2>评估记录</h2>
+  <div id="hist"></div>
+ </section>
+</main>
 
 <script>
-const $=id=>document.getElementById(id);const esc=t=>String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const $=id=>document.getElementById(id);
+const esc=t=>String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const tokEl=$('token');tokEl.value=localStorage.getItem('agentToken')||'';
-tokEl.onchange=()=>{localStorage.setItem('agentToken',tokEl.value.trim());load().catch(e=>{$('mode').textContent='加载失败：'+e.message+'（请检查访问令牌）';});};
+tokEl.onchange=()=>{localStorage.setItem('agentToken',tokEl.value.trim());load().catch(e=>{$('mode').textContent='验证失败：'+e.message;});};
 async function api(path,body){const r=await fetch(path,{method:body?'POST':'GET',
  headers:{'Content-Type':'application/json','X-Agent-Token':localStorage.getItem('agentToken')||''},
  body:body?JSON.stringify(body):undefined});let j={};try{j=await r.json();}catch(e){}
@@ -142,18 +357,21 @@ if(!isMounted){$('backRow').style.display='none';$('standaloneNotice').style.dis
  $('standaloneNotice').textContent='当前为规则与记忆独立页；需聊天窗口、在线模型配置与后台定时任务执行请运行 python3 harness.py';}
 async function load(){
  const s=await api('/api/state');
- $('mode').textContent=s.hasKey?'模型已接入：可勾选书面结论':(isMounted?'未填密钥：关键词筛选可用，可返回聊天窗口配置密钥并保存':'未填密钥：关键词筛选可用，填 .env 后重启或运行 python3 harness.py 配置密钥');
+ const m=$('mode');
+ m.textContent=s.hasKey?('模型已接入 · '+(s.model||'')):(isMounted?'离线关键词模式 · 可回聊天页配密钥':'离线关键词模式');
+ m.dataset.state=s.hasKey?'ready':'offline';
  $('kw').value=s.keywords.join('\\n'); $('rej').value=s.hard_reject.join('\\n');
- $('sched').innerHTML=(s.schedules||[]).map(x=>`<p class="row"><span style="flex:1">#${Number(x.id)} 每 ${Number(x.every_min)} 分钟：${esc(x.task)} ${x.enabled?'（启用）':'（暂停）'}</span>
+ $('sched').innerHTML=(s.schedules||[]).map(x=>`<div class="list-item"><div class="list-main">${esc(x.task)} <span class="list-meta">#${Number(x.id)} · 每${Number(x.every_min)}分 · ${x.enabled?'启用':'暂停'}</span></div>
   <button class="ghost" onclick="pauseSched(${Number(x.id)},${x.enabled?0:1})">${x.enabled?'暂停':'恢复'}</button>
-  <button class="ghost" onclick="delSched(${Number(x.id)})">删</button></p>`).join('')||'<small>暂无定时任务</small>';
- $('mem').innerHTML=s.memory.map(m=>`<p class="row"><span style="flex:1">${esc(m.note)}</span>
-  <button class="ghost" onclick="delMem(${Number(m.id)})">删</button></p>`).join('')||'<small>暂无记忆</small>';
- $('hist').innerHTML=s.jobs.map(j=>`<div class="card"><span class="${esc(j.verdict)}">${esc(j.verdict)}</span>
-  <small>${new Date(j.ts*1000).toLocaleString()}</small><br>${esc(j.text)}
-  <br><small>命中：${esc(j.hits.join('、'))||'无'}；硬拒：${esc(j.rejects.join('、'))||'无'}</small>
-  ${j.note?`<br>${esc(j.note)}`:''}
-  <p><button class="ghost" onclick="delJob(${Number(j.id)})">删除这条</button></p></div>`).join('')||'<small>暂无记录</small>';
+  <button class="ghost danger" onclick="delSched(${Number(x.id)})">删除</button></div>`).join('')||'<div class="empty-note">暂无定时任务</div>';
+ $('mem').innerHTML=s.memory.map(m=>`<div class="list-item"><div class="list-main">${esc(m.note)}</div>
+  <button class="ghost danger" onclick="delMem(${Number(m.id)})">删除</button></div>`).join('')||'<div class="empty-note">暂无记忆</div>';
+ $('hist').innerHTML=s.jobs.map(j=>`<div class="card"><div class="job-head"><span class="badge ${esc(j.verdict)}">${esc(j.verdict)}</span>
+  <span class="list-meta">${esc(new Date(j.ts*1000).toLocaleString())}</span></div>
+  <p class="job-text">${esc(j.text)}</p>
+  <div class="job-meta">命中：${esc(j.hits.join('、'))||'无'} · 硬拒：${esc(j.rejects.join('、'))||'无'}</div>
+  ${j.note?`<div class="job-note">${esc(j.note)}</div>`:''}
+  <div class="job-foot"><button class="ghost danger" onclick="delJob(${Number(j.id)})">删除</button></div></div>`).join('')||'<div class="card"><div class="empty-note">暂无评估记录</div></div>';
 }
 async function delMem(id){try{await api('/api/memory/delete',{id});await load();}catch(e){alert(e.message);}}
 async function delJob(id){try{await api('/api/jobs/delete',{id});await load();}catch(e){alert(e.message);}}
@@ -161,18 +379,18 @@ async function pauseSched(id,enabled){try{await api('/api/schedules/pause',{id,e
 async function delSched(id){try{await api('/api/schedules/delete',{id});await load();}catch(e){alert(e.message);}}
 $('addSched').onclick=async()=>{try{await api('/api/schedules/add',{task:$('schedTask').value.trim(),every_min:Number($('schedEvery').value)});$('schedTask').value='';await load();}catch(e){alert(e.message);}};
 $('go').onclick=async()=>{const text=$('jd').value.trim();if(!text)return;
- $('out').innerHTML='<div class="card">评估中…</div>';
+ $('out').innerHTML='<div class="card"><div class="empty-note">评估中…</div></div>';
  try{const r=await api('/api/evaluate',{text,useLlm:$('useLlm').checked});
- $('out').innerHTML=`<div class="card"><span class="${esc(r.verdict)}">${esc(r.verdict)}</span>
-  <br><small>命中：${esc(r.hits.join('、'))||'无'}；硬拒：${esc(r.rejects.join('、'))||'无'}</small>
-  ${r.note?`<br>${esc(r.note)}`:''}</div>`;await load();}catch(e){$('out').innerHTML='<div class="card">出错：'+esc(e.message)+'</div>';}};
+ $('out').innerHTML=`<div class="card"><div class="job-head"><span class="badge ${esc(r.verdict)}">${esc(r.verdict)}</span></div>
+  <div class="job-meta">命中：${esc(r.hits.join('、'))||'无'} · 硬拒：${esc(r.rejects.join('、'))||'无'}</div>
+  ${r.note?`<div class="job-note">${esc(r.note)}</div>`:''}</div>`;await load();}catch(e){$('out').innerHTML='<div class="card"><div class="empty-note">出错：'+esc(e.message)+'</div></div>';}};
 $('saveRules').onclick=async()=>{try{await api('/api/rules',{
  keywords:$('kw').value.split('\\n').map(x=>x.trim()).filter(Boolean),
  hard_reject:$('rej').value.split('\\n').map(x=>x.trim()).filter(Boolean)});
  $('ruleMsg').textContent='已保存';await load();}catch(e){$('ruleMsg').textContent='保存失败：'+e.message;}};
 $('addMem').onclick=async()=>{const note=$('newMem').value.trim();if(!note)return;
  try{await api('/api/memory/add',{note});$('newMem').value='';await load();}catch(e){alert(e.message);}};
-load().catch(e=>{$('mode').textContent='加载失败：'+e.message+'（请检查访问令牌）';});
+load().catch(e=>{$('mode').textContent='加载失败：'+e.message;});
 </script></body></html>"""
 
 class Handler(BaseHTTPRequestHandler):
