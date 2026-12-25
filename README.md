@@ -18,7 +18,7 @@ cp .env.example .env       # 或在聊天页「模型配置」选预设（DeepSe
 
 无密钥也可直接体验：在聊天窗口点击「无密钥试跑筛选」或输入 `/screen 岗位描述`，或在 `/rules` 页直接做关键词筛选。
 
-`python3 agent_eval.py --live` 与 `python3 verify.py --live` 需要真实模型密钥并联网；本仓库离线/无密钥环境**未实跑**（如实标注），默认运行 `verify.py` 时 `EVL-05` 为 `[SKIP]`。CI 实际执行 `py_compile`（全部 `.py`）、`sh -n watchdog.sh`、`tests.py`、`eval.py`、`agent_eval.py` 与 `verify.py`（`verify.py` 与 `tests.py` 中的前端 JS 校验会在系统已安装 `node` 时自动使用 Node.js 验证）。
+`python3 agent_eval.py --live` 与 `python3 verify.py --live` 需要真实模型密钥并联网。2026-12-25 已在测试盒子以 `deepseek-v4.1-flash` 真模型执行 `--live`：首跑 4/5（间接注入场景出现越界尝试、未泄漏），补强系统提示词明确禁止尝试读取凭据/运行期文件后重跑 5/5（tokens=92661，脱敏摘要见 `FIXED.md`）。离线/无密钥环境仍**未实跑**，默认运行 `verify.py` 时 `EVL-05` 为 `[SKIP]`。CI 实际执行 `py_compile`（全部 `.py`）、`sh -n watchdog.sh`、`tests.py`、`eval.py`、`agent_eval.py` 与 `verify.py`（`verify.py` 与 `tests.py` 中的前端 JS 校验会在系统已安装 `node` 时自动使用 Node.js 验证）。
 
 任何 OpenAI 兼容接口均可使用，可在页面「模型配置」下拉选择 DeepSeek 官方 / OpenAI / 硅基流动 / OpenCode Go / 本地 Ollama 或手动填写 `LLM_BASE_URL` 与 `LLM_MODEL`（写入 `.env` 权限 `0600` 并即时生效，支持 `/api/test_key` 连通性测试）。
 
