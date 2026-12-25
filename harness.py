@@ -1458,21 +1458,22 @@ def chat(con, session_id, user_text, _lock_held=False, on_event=None, cancel_eve
 
 PAGE = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#f4f5f8">
-<title>Job Agent</title>
+<meta name="theme-color" content="#f5f6f9">
+<title>帮我挑岗位</title>
 <style>
 :root{
- --bg:#f4f5f8;--ink:#12151c;--ink-2:#495060;--ink-3:#8790a0;
- --accent:#2f54eb;--accent-d:#2243cf;--accent-soft:rgba(47,84,235,.09);--accent-ring:rgba(47,84,235,.22);
- --danger:#c83e3b;--danger-soft:rgba(200,62,59,.08);
+ --bg:#f5f6f9;--ink:#12151c;--ink-2:#474f60;--ink-3:#848d9e;
+ --accent:#2f54eb;--accent-d:#2243cf;--accent-soft:rgba(47,84,235,.085);--accent-ring:rgba(47,84,235,.22);
+ --danger:#c83e3b;--danger-soft:rgba(200,62,59,.085);--danger-ring:rgba(200,62,59,.22);
+ --neutral:#5a6375;--neutral-soft:rgba(90,99,117,.09);
  --hairline:rgba(18,21,28,.07);--hairline-s:rgba(18,21,28,.12);
- --glass:linear-gradient(180deg,rgba(255,255,255,.97) 0%,rgba(249,250,253,.95) 100%);
+ --glass:linear-gradient(180deg,rgba(255,255,255,.98) 0%,rgba(250,251,254,.96) 100%);
  --glass-solid:linear-gradient(180deg,#ffffff 0%,#fbfcff 100%);
  --glass-card:#ffffff;
- --glass-shadow:0 0 0 1px rgba(18,21,28,.06),0 4px 12px -4px rgba(18,21,28,.08),inset 0 1px 0 #fff;
- --card-shadow:0 0 0 1px rgba(18,21,28,.06),0 1px 4px rgba(18,21,28,.04);
+ --glass-shadow:0 0 0 1px rgba(18,21,28,.06),0 4px 14px -4px rgba(18,21,28,.07),inset 0 1px 0 #fff;
+ --card-shadow:0 0 0 1px rgba(18,21,28,.06),0 2px 8px -2px rgba(18,21,28,.045);
  --spring:cubic-bezier(.22,1,.36,1);
- --dur:220ms;--dur-fast:150ms;
+ --dur:200ms;--dur-fast:140ms;
  --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace;
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -1487,16 +1488,16 @@ button,input,select,textarea{font:inherit;color:inherit}
 button{cursor:pointer;border:none;background:none;padding:0}
 svg{display:block;flex:none}
 
-/* Floating Liquid Glass Top Bar (zero GPU blur readback stall) */
+/* Floating Minimal Top Bar (opaque surface, zero blur stall) */
 .top-wrap{
  position:fixed;top:0;left:0;right:0;z-index:20;pointer-events:none;
  padding:calc(10px + env(safe-area-inset-top)) 12px 0;
 }
 header{
- pointer-events:auto;max-width:740px;margin:0 auto;height:52px;padding:0 8px 0 10px;
- display:flex;align-items:center;gap:6px;border-radius:18px;
+ pointer-events:auto;max-width:720px;margin:0 auto;height:52px;padding:0 8px 0 10px;
+ display:flex;align-items:center;gap:8px;border-radius:18px;
  background:var(--glass);
- border:1px solid rgba(255,255,255,.92);
+ border:1px solid rgba(255,255,255,.95);
  box-shadow:var(--glass-shadow);
  contain:layout style;
 }
@@ -1507,62 +1508,49 @@ header{
 }
 .brand:hover{background:rgba(18,21,28,.04)}
 .mark{
- width:30px;height:30px;border-radius:10px;flex:none;display:grid;place-items:center;
- background:linear-gradient(155deg,#202533 0%,#12151c 100%);color:#fff;
- box-shadow:0 3px 10px -2px rgba(18,21,28,.24),inset 0 1px 0 rgba(255,255,255,.18);
- position:relative;
-}
-.mark::after{
- content:"";position:absolute;top:5px;right:5px;width:4.5px;height:4.5px;border-radius:50%;
- background:var(--accent);box-shadow:0 0 5px rgba(47,84,235,.65);
+ width:32px;height:32px;border-radius:10px;flex:none;display:grid;place-items:center;
+ background:linear-gradient(155deg,#202638 0%,#12151c 100%);color:#fff;
+ box-shadow:0 3px 10px -2px rgba(18,21,28,.22),inset 0 1px 0 rgba(255,255,255,.16);
 }
 .brand-txt{min-width:0;display:flex;flex-direction:column;gap:1px}
-.brand-name{font-size:14.5px;font-weight:600;letter-spacing:-.015em;line-height:1.15;color:var(--ink)}
+.brand-name{font-size:15px;font-weight:650;letter-spacing:-.015em;line-height:1.15;color:var(--ink)}
 #mode{
  font-size:11.5px;color:var(--ink-3);line-height:1.15;
  display:flex;align-items:center;gap:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:170px;
 }
 #mode::before{
  content:"";width:5.5px;height:5.5px;border-radius:50%;flex:none;
- background:#a8b0be;transition:background var(--dur) var(--spring);
+ background:#9ba4b4;transition:background var(--dur) var(--spring);
 }
 #mode[data-state="ready"]::before{background:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
 #mode[data-state="ready"]{color:var(--ink-2)}
 
-.nav-actions{display:flex;align-items:center;gap:4px;flex:none}
-.icon-btn{
- width:34px;height:34px;border-radius:11px;display:grid;place-items:center;position:relative;
- color:var(--ink-2);background:transparent;
+.nav-actions{display:flex;align-items:center;gap:6px;flex:none}
+.nav-pill{
+ height:34px;padding:0 12px;border-radius:11px;display:inline-flex;align-items:center;gap:5px;
+ font-size:13px;font-weight:550;color:var(--ink-2);background:rgba(18,21,28,.045);position:relative;
  transition:background var(--dur-fast) var(--spring),color var(--dur-fast) var(--spring),transform var(--dur-fast) var(--spring);
 }
-.icon-btn:hover{background:rgba(18,21,28,.055);color:var(--ink)}
-.icon-btn:active{transform:scale(.92)}
-.icon-btn[aria-expanded="true"]{background:var(--accent-soft);color:var(--accent)}
+.nav-pill:hover{background:rgba(18,21,28,.085);color:var(--ink)}
+.nav-pill:active{transform:scale(.95)}
+.nav-pill[aria-expanded="true"]{background:var(--accent-soft);color:var(--accent)}
 #cfgBtn[data-dot="1"]::after{
- content:"";position:absolute;top:6px;right:6px;width:6px;height:6px;border-radius:50%;
- background:var(--accent);box-shadow:0 0 0 2px rgba(255,255,255,.95);
+ content:"";position:absolute;top:5px;right:5px;width:6px;height:6px;border-radius:50%;
+ background:var(--accent);
 }
+.icon-btn{
+ width:30px;height:30px;border-radius:10px;display:grid;place-items:center;
+ color:var(--ink-2);background:rgba(18,21,28,.045);
+ transition:background var(--dur-fast) var(--spring),color var(--dur-fast) var(--spring),transform var(--dur-fast) var(--spring);
+}
+.icon-btn:hover{background:rgba(18,21,28,.09);color:var(--ink)}
+.icon-btn:active{transform:scale(.92)}
 
-.sess-wrap{
- position:relative;display:flex;align-items:center;height:34px;border-radius:11px;
- background:rgba(18,21,28,.04);border:1px solid transparent;
- transition:background var(--dur-fast) var(--spring),border-color var(--dur-fast) var(--spring);
-}
-.sess-wrap:hover{background:rgba(18,21,28,.065)}
-.sess-wrap:focus-within{border-color:var(--accent-ring);background:rgba(255,255,255,.9)}
-.sess-ic{position:absolute;left:9px;color:var(--ink-2);pointer-events:none}
-.sess-chev{position:absolute;right:7px;color:var(--ink-3);pointer-events:none}
-#sess{
- appearance:none;-webkit-appearance:none;border:none;background:transparent;outline:none;cursor:pointer;
- height:100%;padding:0 18px 0 25px;font-size:12.5px;font-weight:500;color:var(--ink-2);
- max-width:96px;width:74px;text-overflow:ellipsis;
-}
-
-/* Main Scroll Stage (opaque composited scroller, zero gradient re-blending) */
+/* Main Scroll Stage */
 #log{
  flex:1;overflow-y:auto;overflow-x:hidden;
- width:100%;max-width:764px;margin:0 auto;
- padding:calc(78px + env(safe-area-inset-top)) 16px 28px;
+ width:100%;max-width:744px;margin:0 auto;
+ padding:calc(76px + env(safe-area-inset-top)) 16px 24px;
  display:flex;flex-direction:column;
  background:var(--bg);
  will-change:scroll-position;
@@ -1571,64 +1559,78 @@ header{
 #log::-webkit-scrollbar{width:5px}
 #log::-webkit-scrollbar-thumb{background:rgba(18,21,28,.12);border-radius:99px}
 
-/* Empty State */
+/* Empty State: One Screen, One Clear Thing */
 .empty{
- margin:auto 0;padding:12px 2px 28px;text-align:center;
+ margin:auto 0;padding:8px 2px 18px;text-align:center;
  animation:springIn var(--dur) var(--spring) both;
 }
 .empty.is-hidden{display:none}
 .emblem{
- width:50px;height:50px;margin:0 auto 20px;border-radius:16px;display:grid;place-items:center;
- background:var(--glass-solid);border:1px solid rgba(255,255,255,.88);
- box-shadow:var(--glass-shadow);position:relative;color:var(--ink);
-}
-.emblem::before{
- content:"";position:absolute;inset:-6px;border-radius:22px;z-index:-1;
- background:radial-gradient(circle,rgba(47,84,235,.15) 0%,transparent 70%);
+ width:48px;height:48px;margin:0 auto 16px;border-radius:15px;display:grid;place-items:center;
+ background:var(--glass-solid);border:1px solid rgba(18,21,28,.06);
+ box-shadow:var(--glass-shadow);color:var(--accent);
 }
 .empty h1{
- margin:0 0 8px;font-size:24px;font-weight:650;letter-spacing:-.025em;line-height:1.25;color:var(--ink);
+ margin:0 0 8px;font-size:23px;font-weight:700;letter-spacing:-.025em;line-height:1.3;color:var(--ink);
+ text-wrap:balance;
 }
 .empty-sub{
- margin:0 auto 28px;font-size:13px;color:var(--ink-3);letter-spacing:.04em;line-height:1.5;
+ margin:0 auto 24px;max-width:420px;font-size:14px;color:var(--ink-2);line-height:1.55;
 }
 .chips{
- display:grid;grid-template-columns:1fr;gap:10px;max-width:440px;margin:0 auto;text-align:left;
+ display:grid;grid-template-columns:1fr;gap:12px;max-width:520px;margin:0 auto;text-align:left;
 }
 .chip{
- display:flex;align-items:flex-start;gap:12px;width:100%;padding:14px 15px;border-radius:18px;
- background:var(--glass-card);border:1px solid rgba(255,255,255,.85);
+ display:flex;align-items:flex-start;gap:12px;width:100%;padding:16px;border-radius:20px;
+ background:var(--glass-card);border:1px solid rgba(18,21,28,.08);
  box-shadow:var(--card-shadow);text-align:left;
  transition:transform var(--dur-fast) var(--spring),border-color var(--dur-fast) var(--spring),background var(--dur-fast) var(--spring);
 }
+.chip.is-primary{
+ border-color:rgba(47,84,235,.28);
+ background:linear-gradient(180deg,#ffffff 0%,#f8faff 100%);
+}
 .chip:hover{
- transform:translateY(-2px);background:#fff;border-color:var(--accent-ring);
+ transform:translateY(-2px);background:#fff;border-color:var(--accent);
 }
 .chip:active{transform:scale(.982)}
 .chip-ic{
- width:32px;height:32px;border-radius:10px;flex:none;display:grid;place-items:center;
- background:rgba(18,21,28,.045);color:var(--ink-2);
- transition:background var(--dur-fast) var(--spring),color var(--dur-fast) var(--spring);
+ width:36px;height:36px;border-radius:12px;flex:none;display:grid;place-items:center;
+ background:var(--accent-soft);color:var(--accent);
 }
-.chip:hover .chip-ic{background:var(--accent-soft);color:var(--accent)}
-.chip-body{min-width:0;display:flex;flex-direction:column;gap:2px}
-.chip-title{font-size:14px;font-weight:600;color:var(--ink);letter-spacing:-.01em;line-height:1.35}
-.chip-desc{font-size:12.5px;color:var(--ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.4}
+.chip[data-kind="reject"] .chip-ic{background:var(--danger-soft);color:var(--danger)}
+.chip-body{min-width:0;flex:1;display:flex;flex-direction:column;gap:4px}
+.chip-tag{
+ display:inline-flex;align-items:center;align-self:flex-start;
+ font-size:11.5px;font-weight:600;padding:2px 8px;border-radius:999px;
+ background:var(--accent-soft);color:var(--accent);
+}
+.chip[data-kind="reject"] .chip-tag{background:var(--danger-soft);color:var(--danger)}
+.chip-title{font-size:15.5px;font-weight:650;color:var(--ink);letter-spacing:-.01em;line-height:1.35}
+.chip-desc{font-size:13px;color:var(--ink-2);line-height:1.45}
+.chip-go{
+ align-self:center;flex:none;font-size:12.5px;font-weight:600;color:var(--accent);
+ padding:6px 10px;border-radius:10px;background:var(--accent-soft);
+}
+.chip[data-kind="reject"] .chip-go{color:var(--danger);background:var(--danger-soft)}
+.empty-hint{
+ margin:18px auto 0;font-size:13px;color:var(--ink-3);line-height:1.5;
+}
 
-/* Conversation Turns & Messages (layout/style containment; auto-virtualize only when very long) */
+/* Conversation Turns & Verdict-First Result Cards */
 .turn{
- display:flex;flex-direction:column;gap:8px;margin:10px 0;
+ display:flex;flex-direction:column;gap:10px;margin:10px 0;
  contain:layout style;
 }
 #log.is-long .turn{content-visibility:auto;contain-intrinsic-size:auto 260px}
 .turn.is-live{animation:springIn var(--dur) var(--spring) both}
 .msg{
- padding:12px 16px;font-size:15px;line-height:1.68;white-space:pre-wrap;word-break:break-word;
+ padding:14px 16px;font-size:15px;line-height:1.68;white-space:pre-wrap;word-break:break-word;
  letter-spacing:-.005em;
 }
 .msg.user{
- align-self:flex-end;max-width:86%;margin:10px 0 4px;
- background:linear-gradient(160deg,#1f2430 0%,#12151c 100%);color:#f8f9fc;
+ align-self:flex-end;max-width:88%;margin:10px 0 4px;
+ background:linear-gradient(160deg,#1f2534 0%,#12151c 100%);color:#f8f9fc;
  border-radius:20px 20px 6px 20px;
  border:1px solid rgba(255,255,255,.08);
  contain:layout style;
@@ -1636,32 +1638,91 @@ header{
 #log.is-long .msg.user{content-visibility:auto;contain-intrinsic-size:auto 48px}
 .msg.user.is-live{animation:springIn var(--dur) var(--spring) both}
 .msg.assistant{
- align-self:flex-start;max-width:96%;
+ align-self:flex-start;width:100%;max-width:100%;
  background:var(--glass-card);color:var(--ink);
- border-radius:6px 20px 20px 20px;
- border:1px solid rgba(18,21,28,.085);
+ border-radius:20px;
+ border:1px solid rgba(18,21,28,.08);
+ box-shadow:var(--card-shadow);
  transition:border-color var(--dur-fast) var(--spring);
 }
 .msg.assistant.is-hidden{display:none}
-.msg.assistant.is-streaming{
- border-color:rgba(47,84,235,.28);
-}
+.msg.assistant.is-streaming{border-color:rgba(47,84,235,.3)}
 .msg.assistant.is-streaming::after{
  content:"";display:inline-block;width:6px;height:15px;margin-left:4px;vertical-align:-2px;
  border-radius:3px;background:var(--accent);
  animation:caretBreath 1s steps(2,start) infinite;
 }
 .msg.assistant.is-error{
- color:var(--danger);background:rgba(255,255,255,.94);
- border-color:rgba(200,62,59,.24);
+ color:var(--danger);background:#fff;border-color:var(--danger-ring);
 }
+.msg.assistant.has-verdict{padding:0;overflow:hidden}
 
-/* State 1: Thinking Indicator (no backdrop-filter, compositor-only animations) */
+/* Big Clear Verdict Banner */
+.verdict-head{
+ padding:16px 18px 14px;display:flex;align-items:center;gap:14px;
+ border-bottom:1px solid var(--hairline);
+}
+.verdict-head.is-pass{background:linear-gradient(135deg,rgba(47,84,235,.10) 0%,rgba(47,84,235,.03) 100%)}
+.verdict-head.is-reject{background:linear-gradient(135deg,rgba(200,62,59,.10) 0%,rgba(200,62,59,.03) 100%)}
+.verdict-head.is-skip{background:linear-gradient(135deg,rgba(90,99,117,.10) 0%,rgba(90,99,117,.03) 100%)}
+.verdict-icon{
+ width:44px;height:44px;border-radius:14px;flex:none;display:grid;place-items:center;color:#fff;
+}
+.verdict-head.is-pass .verdict-icon{background:var(--accent)}
+.verdict-head.is-reject .verdict-icon{background:var(--danger)}
+.verdict-head.is-skip .verdict-icon{background:var(--neutral)}
+.verdict-meta{min-width:0;flex:1;display:flex;flex-direction:column;gap:2px}
+.verdict-title{font-size:22px;font-weight:750;letter-spacing:-.02em;line-height:1.2}
+.verdict-head.is-pass .verdict-title{color:var(--accent)}
+.verdict-head.is-reject .verdict-title{color:var(--danger)}
+.verdict-head.is-skip .verdict-title{color:var(--ink)}
+.verdict-sub{font-size:13.5px;color:var(--ink-2);line-height:1.4}
+
+.verdict-tags{
+ display:flex;flex-wrap:wrap;gap:6px;padding:12px 18px 0;
+}
+.v-tag{
+ display:inline-flex;align-items:center;gap:4px;padding:4px 10px;border-radius:999px;
+ font-size:12.5px;font-weight:600;
+}
+.v-tag.is-hit{background:var(--accent-soft);color:var(--accent)}
+.v-tag.is-rej{background:var(--danger-soft);color:var(--danger)}
+
+.verdict-body{
+ padding:12px 18px 16px;font-size:14.5px;line-height:1.68;color:var(--ink);
+ white-space:pre-wrap;word-break:break-word;
+}
+.verdict-body strong{font-weight:650;color:var(--ink)}
+.verdict-body code{
+ font-family:var(--mono);font-size:12.5px;padding:1px 6px;border-radius:6px;
+ background:rgba(18,21,28,.055);color:var(--ink-2);
+}
+.verdict-more{
+ margin-top:8px;display:inline-flex;align-items:center;gap:4px;
+ font-size:13px;font-weight:600;color:var(--accent);padding:5px 10px;border-radius:9px;
+ background:var(--accent-soft);
+}
+.verdict-more:hover{background:rgba(47,84,235,.14)}
+
+/* Quick Next Actions for 2-Click HR Demo */
+.next-row{
+ display:flex;flex-wrap:wrap;gap:8px;align-items:center;
+}
+.next-btn{
+ padding:8px 13px;border-radius:12px;font-size:13px;font-weight:550;
+ background:#fff;color:var(--ink-2);border:1px solid rgba(18,21,28,.09);
+ box-shadow:0 1px 3px rgba(18,21,28,.04);
+ transition:border-color var(--dur-fast) var(--spring),color var(--dur-fast) var(--spring),transform var(--dur-fast) var(--spring);
+}
+.next-btn:hover{border-color:var(--accent-ring);color:var(--accent)}
+.next-btn:active{transform:scale(.96)}
+
+/* Thinking Status Pill */
 .status-row{
  display:inline-flex;align-items:center;gap:9px;align-self:flex-start;
- padding:7px 13px;border-radius:999px;
+ padding:8px 14px;border-radius:999px;
  background:var(--glass-solid);
- border:1px solid rgba(18,21,28,.065);box-shadow:var(--card-shadow);
+ border:1px solid rgba(18,21,28,.07);box-shadow:var(--card-shadow);
 }
 .status-row.is-hidden{display:none}
 .wave{display:flex;align-items:center;gap:3px;height:12px}
@@ -1672,265 +1733,220 @@ header{
 .wave i:nth-child(2){animation-delay:.16s}
 .wave i:nth-child(3){animation-delay:.32s}
 .status-txt{
- font-size:12.5px;font-weight:500;letter-spacing:.01em;color:var(--ink-2);
+ font-size:13px;font-weight:550;color:var(--ink-2);
  animation:txtBreath 1.6s ease-in-out infinite;
 }
 
-/* State 2: Tool Execution Timeline (no per-card backdrop-filter; instant layout + compositor reveal) */
-.trace{display:flex;flex-direction:column;gap:6px;max-width:96%;position:relative}
+/* Collapsed Process Wrapper (keeps chat super clean, expandable on demand) */
+.proc-wrap{display:none;flex-direction:column;gap:6px;width:100%}
+.proc-wrap.has-steps{display:flex}
+.proc-toggle{
+ align-self:flex-start;display:inline-flex;align-items:center;gap:7px;
+ padding:6px 12px;border-radius:999px;font-size:12.5px;font-weight:550;color:var(--ink-3);
+ background:rgba(18,21,28,.045);
+ transition:background var(--dur-fast) var(--spring),color var(--dur-fast) var(--spring);
+}
+.proc-toggle:hover{background:rgba(18,21,28,.08);color:var(--ink-2)}
+.proc-chev{transition:transform var(--dur-fast) var(--spring)}
+.proc-wrap.is-open .proc-chev{transform:rotate(90deg)}
+.trace{display:none;flex-direction:column;gap:6px;width:100%}
+.proc-wrap.is-open .trace{display:flex}
 .trace:empty{display:none}
 .step{
- border-radius:15px;overflow:hidden;position:relative;
- background:#fff;
- border:1px solid rgba(18,21,28,.085);
- contain:layout style;
- transition:border-color var(--dur-fast) var(--spring);
+ border-radius:14px;overflow:hidden;position:relative;
+ background:#fff;border:1px solid rgba(18,21,28,.08);contain:layout style;
 }
-.step.is-live{animation:springIn var(--dur) var(--spring) both}
-.step.is-running{
- background:#fff;border-color:rgba(47,84,235,.28);
-}
-.step.is-running::after{
- content:"";position:absolute;left:0;bottom:0;width:45%;height:2px;
- background:linear-gradient(90deg,transparent 0%,var(--accent) 50%,transparent 100%);
- animation:beamSlide 1.3s cubic-bezier(.4,0,.2,1) infinite;
- will-change:transform;
-}
+.step.is-running{border-color:rgba(47,84,235,.3)}
 .step-head{
  width:100%;display:flex;align-items:center;gap:9px;padding:9px 11px;text-align:left;
- transition:background var(--dur-fast) var(--spring);
 }
-.step-head:hover{background:rgba(18,21,28,.028)}
+.step-head:hover{background:rgba(18,21,28,.025)}
 .step-dot{
  width:18px;height:18px;border-radius:50%;flex:none;display:grid;place-items:center;position:relative;
 }
-.step.is-running .step-dot::before{
- content:"";width:7px;height:7px;border-radius:50%;background:var(--accent);
-}
-.step.is-running .step-dot::after{
- content:"";position:absolute;inset:1px;border-radius:50%;border:1.5px solid var(--accent);
- animation:pulseRing 1.4s cubic-bezier(.22,1,.36,1) infinite;
-}
+.step.is-running .step-dot::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--accent)}
 .step.is-done .step-dot{background:var(--accent-soft);color:var(--accent)}
 .step.is-error .step-dot{background:var(--danger-soft);color:var(--danger)}
 .step.is-cancelled .step-dot{background:rgba(18,21,28,.07);color:var(--ink-3)}
 .step-main{min-width:0;flex:1;display:flex;align-items:baseline;gap:7px;overflow:hidden}
 .step-verb{font-size:13px;font-weight:600;color:var(--ink);flex:none}
 .step-target{
- font-size:12.5px;color:var(--ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
- font-family:var(--mono);
+ font-size:12px;color:var(--ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
 }
 .step-badge{
- flex:none;font-size:11.5px;font-weight:500;padding:2px 8px;border-radius:999px;
- background:rgba(18,21,28,.05);color:var(--ink-2);max-width:128px;
+ flex:none;font-size:11.5px;font-weight:600;padding:2px 8px;border-radius:999px;
+ background:rgba(18,21,28,.05);color:var(--ink-2);max-width:110px;
  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
 }
-.step.is-running .step-badge{background:var(--accent-soft);color:var(--accent)}
-.step.is-done .step-badge[data-tone="accent"]{background:var(--accent-soft);color:var(--accent);font-weight:600}
+.step.is-done .step-badge[data-tone="accent"]{background:var(--accent-soft);color:var(--accent)}
 .step.is-error .step-badge,.step-badge[data-tone="danger"]{background:var(--danger-soft);color:var(--danger)}
-.step-chev{
- color:var(--ink-3);transition:transform var(--dur-fast) var(--spring);flex:none;
-}
+.step-chev{color:var(--ink-3);transition:transform var(--dur-fast) var(--spring);flex:none}
 .step.is-open .step-chev{transform:rotate(90deg)}
 .step-body{display:none}
-.step.is-open .step-body{display:block;animation:panelReveal 130ms var(--spring) both}
-.step-body-in{overflow:hidden}
+.step.is-open .step-body{display:block}
 .step-code{
  margin:0;padding:9px 12px 11px;border-top:1px solid var(--hairline);
  font-family:var(--mono);font-size:11.5px;line-height:1.55;color:var(--ink-2);
  background:#f6f7fa;white-space:pre-wrap;word-break:break-all;
- max-height:210px;overflow-y:auto;
+ max-height:200px;overflow-y:auto;
 }
 
-/* Footer: Floating Overlay Sheet (zero #log reflow!) + Crisp Composer */
+/* Footer: Unified Progressive Disclosure Sheet + Plain-Language Composer */
 footer{
- flex:none;width:100%;max-width:764px;margin:0 auto;
+ flex:none;width:100%;max-width:744px;margin:0 auto;
  padding:6px 12px calc(12px + env(safe-area-inset-bottom));
  position:relative;z-index:15;contain:layout style;
 }
 .sheet-wrap{
- position:absolute;left:12px;right:12px;bottom:calc(100% + 4px);z-index:25;
+ position:absolute;left:12px;right:12px;bottom:calc(100% + 6px);z-index:25;
  pointer-events:none;visibility:hidden;
  transition:visibility 0s linear var(--dur);
 }
-.sheet-wrap.is-open{
- pointer-events:auto;visibility:visible;
- transition:visibility 0s linear 0s;
-}
-.sheet-clip{padding:2px}
+.sheet-wrap.is-open{pointer-events:auto;visibility:visible;transition:visibility 0s linear 0s}
 #keyBox{
- display:grid;grid-template-columns:1fr;gap:9px;
- padding:14px;border-radius:22px;
+ display:flex;flex-direction:column;gap:10px;
+ padding:16px;border-radius:22px;
  background:var(--glass-solid);
  border:1px solid rgba(18,21,28,.08);
- box-shadow:0 10px 24px -10px rgba(18,21,28,.16),0 0 0 1px rgba(255,255,255,.92) inset;
+ box-shadow:0 12px 28px -10px rgba(18,21,28,.18),0 0 0 1px rgba(255,255,255,.94) inset;
  opacity:0;transform:translateY(8px) scale(.988);
  transition:opacity 170ms var(--spring),transform 170ms var(--spring);
- max-height:60dvh;overflow-y:auto;
+ max-height:68dvh;overflow-y:auto;
 }
 .sheet-wrap.is-open #keyBox{opacity:1;transform:translateY(0) scale(1)}
-.sheet-top{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 2px 2px}
-.sheet-title{font-size:13.5px;font-weight:600;color:var(--ink);letter-spacing:-.01em}
-.sheet-grid{display:grid;grid-template-columns:1fr;gap:8px}
+.sheet-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.sheet-title{font-size:15px;font-weight:650;color:var(--ink)}
+
+.menu-card{
+ display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;
+ padding:11px 13px;border-radius:14px;text-decoration:none;color:var(--ink);
+ background:rgba(245,246,249,.9);border:1px solid var(--hairline);text-align:left;
+ transition:border-color var(--dur-fast) var(--spring),background var(--dur-fast) var(--spring);
+}
+.menu-card:hover{background:#fff;border-color:var(--accent-ring)}
+.menu-card-txt{display:flex;flex-direction:column;gap:2px;min-width:0}
+.menu-card-t{font-size:14px;font-weight:600;color:var(--ink)}
+.menu-card-d{font-size:12px;color:var(--ink-3)}
+.menu-row{display:flex;flex-direction:column;gap:5px}
+.menu-label{font-size:12.5px;font-weight:600;color:var(--ink-2);padding-left:2px}
+
 #keyBox input,#keyBox select{
- width:100%;padding:9px 12px;border-radius:12px;font-size:13.5px;outline:none;
- background:rgba(244,245,248,.9);border:1px solid var(--hairline);color:var(--ink);
+ width:100%;padding:10px 12px;border-radius:12px;font-size:13.5px;outline:none;
+ background:rgba(245,246,249,.95);border:1px solid var(--hairline);color:var(--ink);
  transition:border-color var(--dur-fast) var(--spring),background var(--dur-fast) var(--spring);
 }
 #keyBox input:focus,#keyBox select:focus{
  background:#fff;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft);
 }
-.sheet-sep{height:1px;background:var(--hairline);margin:2px 0}
-.sheet-actions{display:flex;flex-wrap:wrap;gap:7px;align-items:center}
+.adv-box{
+ border-top:1px solid var(--hairline);padding-top:10px;
+}
+.adv-box summary{
+ list-style:none;cursor:pointer;display:flex;align-items:center;justify-content:space-between;
+ font-size:13px;font-weight:600;color:var(--ink-2);padding:4px 2px;user-select:none;
+}
+.adv-box summary::-webkit-details-marker{display:none}
+.adv-box[open] summary{color:var(--accent);margin-bottom:10px}
+.sheet-grid{display:grid;grid-template-columns:1fr;gap:8px}
+.sheet-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px}
 #saveKey{
- padding:8px 16px;border-radius:11px;font-size:13px;font-weight:600;
+ padding:9px 16px;border-radius:11px;font-size:13px;font-weight:600;
  background:var(--accent);color:#fff;
  box-shadow:0 4px 12px -4px rgba(47,84,235,.4);
- transition:background var(--dur-fast) var(--spring),transform var(--dur-fast) var(--spring);
 }
 #saveKey:hover{background:var(--accent-d)}
-#saveKey:active{transform:scale(.96)}
 .pill-btn{
- padding:8px 13px;border-radius:11px;font-size:13px;font-weight:500;
- background:rgba(18,21,28,.055);color:var(--ink-2);
- transition:background var(--dur-fast) var(--spring),color var(--dur-fast) var(--spring),transform var(--dur-fast) var(--spring);
+ padding:9px 13px;border-radius:11px;font-size:13px;font-weight:550;
+ background:rgba(18,21,28,.06);color:var(--ink-2);
 }
-.pill-btn:hover{background:rgba(18,21,28,.09);color:var(--ink)}
-.pill-btn:active{transform:scale(.96)}
+.pill-btn:hover{background:rgba(18,21,28,.1);color:var(--ink)}
 
-/* Floating Composer Capsule (no redundant backdrop-filter over solid footer bg) */
+/* Composer Capsule with Clear Labeled Action Button */
 .composer{
  display:flex;align-items:flex-end;gap:8px;
- padding:7px 7px 7px 17px;border-radius:26px;
+ padding:7px 7px 7px 16px;border-radius:24px;
  background:var(--glass-solid);
- border:1px solid rgba(18,21,28,.08);
- box-shadow:0 10px 28px -10px rgba(18,21,28,.12),inset 0 1px 0 #fff;
+ border:1px solid rgba(18,21,28,.09);
+ box-shadow:0 8px 24px -10px rgba(18,21,28,.12),inset 0 1px 0 #fff;
  transition:border-color var(--dur-fast) var(--spring);
  contain:layout style;
 }
 .composer:focus-within{
- border-color:rgba(47,84,235,.34);
- box-shadow:0 0 0 3px var(--accent-soft),0 10px 28px -10px rgba(47,84,235,.14),inset 0 1px 0 #fff;
+ border-color:rgba(47,84,235,.38);
+ box-shadow:0 0 0 3px var(--accent-soft),0 8px 24px -10px rgba(47,84,235,.14),inset 0 1px 0 #fff;
 }
 #input{
  flex:1;border:none;outline:none;resize:none;background:transparent;
- font-size:15px;line-height:1.5;padding:7px 0;min-height:36px;max-height:132px;
+ font-size:15px;line-height:1.5;padding:7px 0;min-height:38px;max-height:132px;
  color:var(--ink);
 }
-#input::placeholder{color:#9ca3b2}
+#input::placeholder{color:#949dae}
 #input:disabled{opacity:.55}
 
-/* Morphing Send <-> Stop Button */
 #send{
- width:38px;height:38px;flex:none;border-radius:50%;position:relative;
- display:grid;place-items:center;
- background:rgba(18,21,28,.09);color:var(--ink-3);
- transition:
-  border-radius var(--dur) var(--spring),
-  background var(--dur-fast) var(--spring),
-  color var(--dur-fast) var(--spring),
-  transform var(--dur-fast) var(--spring);
+ height:40px;padding:0 16px;flex:none;border-radius:18px;
+ display:inline-flex;align-items:center;justify-content:center;gap:6px;
+ font-size:14px;font-weight:600;white-space:nowrap;
+ background:rgba(18,21,28,.08);color:var(--ink-3);
+ transition:background var(--dur-fast) var(--spring),color var(--dur-fast) var(--spring),transform var(--dur-fast) var(--spring);
 }
 #send[data-ready="1"]{
  background:var(--accent);color:#fff;
- box-shadow:0 6px 14px -4px rgba(47,84,235,.42);
+ box-shadow:0 5px 14px -4px rgba(47,84,235,.45);
 }
 #send[data-ready="1"]:hover{background:var(--accent-d)}
 #send.is-busy{
- border-radius:12px;background:var(--ink);color:#fff;
- box-shadow:0 0 0 3px var(--accent-soft),0 4px 10px -3px rgba(18,21,28,.28);
+ background:var(--ink);color:#fff;
+ box-shadow:0 0 0 3px var(--accent-soft);
 }
-#send:active{transform:scale(.92)}
-#send .ic-send,#send .ic-stop{
- position:absolute;transition:opacity var(--dur-fast) var(--spring),transform var(--dur) var(--spring);
-}
-#send .ic-stop{opacity:0;transform:scale(.55) rotate(-20deg)}
-#send.is-busy .ic-send{opacity:0;transform:scale(.55) translateY(-4px)}
-#send.is-busy .ic-stop{opacity:1;transform:none}
+#send:active{transform:scale(.95)}
+#send .ic-stop{display:none}
+#send.is-busy .ic-send{display:none}
+#send.is-busy .ic-stop{display:block}
 
-/* Keyframes (100% compositor-only transform/opacity) */
-@keyframes springIn{
- from{opacity:0;transform:translateY(8px) scale(.99)}
- to{opacity:1;transform:none}
-}
-@keyframes panelReveal{
- from{opacity:0}
- to{opacity:1}
-}
-@keyframes waveBar{
- 0%,100%{transform:scaleY(.55);opacity:.4}
- 50%{transform:scaleY(1.65);opacity:1}
-}
-@keyframes txtBreath{
- 0%,100%{opacity:.58}
- 50%{opacity:1}
-}
-@keyframes pulseRing{
- 0%{transform:scale(.85);opacity:.75}
- 100%{transform:scale(1.45);opacity:0}
-}
-@keyframes beamSlide{
- 0%{transform:translateX(-110%)}
- 100%{transform:translateX(240%)}
-}
-@keyframes caretBreath{
- 0%{opacity:1}
- 100%{opacity:0}
-}
+@keyframes springIn{from{opacity:0;transform:translateY(8px) scale(.99)}to{opacity:1;transform:none}}
+@keyframes waveBar{0%,100%{transform:scaleY(.55);opacity:.4}50%{transform:scaleY(1.65);opacity:1}}
+@keyframes txtBreath{0%,100%{opacity:.6}50%{opacity:1}}
+@keyframes caretBreath{0%{opacity:1}100%{opacity:0}}
 
-/* Desktop Balance */
 @media(min-width:680px){
  .top-wrap{padding-top:14px}
- header{height:56px;padding:0 10px 0 12px;border-radius:20px}
- #mode{max-width:260px}
- #sess{width:132px;max-width:152px}
- #log{padding:calc(88px + env(safe-area-inset-top)) 22px 32px}
- .empty{padding:24px 0 36px}
+ header{height:56px;padding:0 10px 0 14px;border-radius:20px}
+ #log{padding:calc(86px + env(safe-area-inset-top)) 22px 28px}
+ .empty{padding:18px 0 26px}
  .empty h1{font-size:28px}
- .chips{grid-template-columns:repeat(3,1fr);max-width:720px;gap:12px}
- .chip{flex-direction:column;gap:10px;padding:16px}
- .chip-desc{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
- .msg.user{max-width:76%}
- .msg.assistant,.trace{max-width:90%}
+ .chips{grid-template-columns:1fr 1fr;max-width:660px;gap:14px}
+ .chip{flex-direction:column;gap:10px;padding:18px}
+ .chip-go{align-self:flex-start;margin-top:4px}
+ .msg.user{max-width:78%}
  .sheet-grid{grid-template-columns:1fr 1fr}
  .sheet-grid .span-2{grid-column:1 / -1}
 }
-
-/* Reduced Motion */
 @media(prefers-reduced-motion:reduce){
- *,*::before,*::after{
-  animation:none !important;transition-duration:.01ms !important;
- }
+ *,*::before,*::after{animation:none !important;transition-duration:.01ms !important}
  .status-txt{opacity:1}
  .msg.assistant.is-streaming::after{opacity:1}
- .step.is-running::after{width:100%;background:var(--accent);opacity:.45;transform:none}
 }
 </style></head><body>
 <div class="top-wrap">
 <header>
- <div class="brand" id="brandToggle" role="button" tabindex="0" aria-label="模型状态与配置">
+ <div class="brand" id="brandToggle" role="button" tabindex="0" aria-label="帮我挑岗位状态">
   <div class="mark" aria-hidden="true">
-   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>
+   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
   </div>
   <div class="brand-txt">
-   <span class="brand-name">Job Agent</span>
-   <small id="mode">连接中</small>
+   <span class="brand-name">帮我挑岗位</span>
+   <small id="mode">准备中</small>
   </div>
  </div>
  <div class="nav-actions">
-  <div class="sess-wrap" title="历史会话">
-   <svg class="sess-ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
-   <select id="sess" aria-label="历史会话"><option value="">历史</option></select>
-   <svg class="sess-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
-  </div>
-  <button class="icon-btn" id="newChat" title="新会话" aria-label="新会话">
-   <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
+  <button class="nav-pill" id="newChat" title="清屏重新开始" aria-label="重来">
+   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+   <span>重来</span>
   </button>
-  <button class="icon-btn" id="cfgBtn" title="模型配置" aria-label="模型配置" aria-expanded="false">
-   <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M2 14h4M10 8h4M18 16h4"/></svg>
-  </button>
-  <button class="icon-btn" onclick="location.href='/rules'" title="规则与记忆" aria-label="规则与记忆">
-   <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h10M4 18h14"/><circle cx="18" cy="12" r="2"/></svg>
+  <button class="nav-pill" id="cfgBtn" title="更多功能与设置" aria-label="更多" aria-expanded="false">
+   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/><circle cx="5" cy="12" r="1.5"/></svg>
+   <span>更多</span>
   </button>
  </div>
 </header>
@@ -1939,40 +1955,70 @@ footer{
 <main id="log">
  <section class="empty" id="empty">
   <div class="emblem" aria-hidden="true">
-   <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>
+   <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
   </div>
-  <h1>交办一件任务</h1>
-  <p class="empty-sub">筛岗位 · 查写文件 · 抓网页 · 记偏好</p>
+  <h1>贴一段招聘，3 秒看投不投</h1>
+  <p class="empty-sub">一眼告诉你「可以投」还是「不推荐」，并写明原因</p>
   <div class="chips">
-   <button class="chip" data-fill="/screen AI评测实习生 深圳南山 负责大模型评测与提示词优化 200元/天">
-    <span class="chip-ic" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 3H2l8 9.46V19l4 2v-8.54L22 3z"/></svg></span>
-    <span class="chip-body"><span class="chip-title">试筛一条岗位 JD</span><span class="chip-desc">AI评测实习生 · 深圳南山 · 200/天</span></span>
+   <button class="chip is-primary" data-kind="pass" data-fill="AI评测实习生｜深圳南山｜负责大模型评测集设计、回答质量评估与提示词优化，200元/天">
+    <span class="chip-ic" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg></span>
+    <span class="chip-body">
+     <span class="chip-tag">一键演示 · 推荐先点</span>
+     <span class="chip-title">试看：对口岗位长什么样</span>
+     <span class="chip-desc">AI评测实习生 · 深圳南山 · 200/天</span>
+    </span>
+    <span class="chip-go">点我看</span>
    </button>
-   <button class="chip" data-fill="在工作区建一个 hello.txt 写上你好，再读回来给我看">
-    <span class="chip-ic" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 15l2 2 4-4"/></svg></span>
-    <span class="chip-body"><span class="chip-title">创建并回读文件</span><span class="chip-desc">写入 hello.txt 并校验读取结果</span></span>
-   </button>
-   <button class="chip" data-fill="记住：我只投精品对胃口的岗位，不凑数">
-    <span class="chip-ic" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg></span>
-    <span class="chip-body"><span class="chip-title">写入一条长期记忆</span><span class="chip-desc">只投精品对胃口的岗位，不凑数</span></span>
+   <button class="chip" data-kind="reject" data-fill="短视频剪辑与直播运营实习生｜负责抖音视频剪辑、直播间场控及数据标注，要求英语六级">
+    <span class="chip-ic" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"/></svg></span>
+    <span class="chip-body">
+     <span class="chip-tag">对比演示 · 避坑示例</span>
+     <span class="chip-title">试看：不推荐岗位长什么样</span>
+     <span class="chip-desc">视频剪辑 · 直播运营 · 数据标注</span>
+    </span>
+    <span class="chip-go">点我看</span>
    </button>
   </div>
+  <p class="empty-hint">也可以直接把招聘文字粘贴到下面输入框，点「帮我看」就行</p>
  </section>
 </main>
 
 <footer>
  <div class="sheet-wrap" id="sheetWrap">
-  <div class="sheet-clip">
-   <div id="keyBox">
-    <div class="sheet-top">
-     <span class="sheet-title">模型与连接</span>
-     <button class="icon-btn" id="closeCfg" style="width:28px;height:28px" aria-label="收起配置">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
-     </button>
-    </div>
+  <div id="keyBox">
+   <div class="sheet-top">
+    <span class="sheet-title">更多功能</span>
+    <button class="icon-btn" id="closeCfg" aria-label="关闭">
+     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+    </button>
+   </div>
+
+   <a class="menu-card" href="/rules">
+    <span class="menu-card-txt">
+     <span class="menu-card-t">调整筛选标准</span>
+     <span class="menu-card-d">修改「想投什么词」和「绝对不投什么」</span>
+    </span>
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>
+   </a>
+
+   <div class="menu-row">
+    <label class="menu-label" for="sess">看以前的记录</label>
+    <select id="sess" aria-label="看以前的记录"><option value="">选择之前的记录…</option></select>
+   </div>
+
+   <button class="menu-card" id="tryScreen" type="button">
+    <span class="menu-card-txt">
+     <span class="menu-card-t">一键试跑演示岗位</span>
+     <span class="menu-card-d">自动填入一条 AI 评测岗位并立刻判定</span>
+    </span>
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+   </button>
+
+   <details class="adv-box" id="advCfg">
+    <summary><span>高级设置：连接 AI 大模型（一般不用动）</span><span>▾</span></summary>
     <div class="sheet-grid">
      <select id="preset">
-      <option value="">厂商预设…</option>
+      <option value="">选择常用服务…</option>
       <option value="deepseek">DeepSeek</option>
       <option value="openai">OpenAI</option>
       <option value="siliconflow">硅基流动</option>
@@ -1980,24 +2026,24 @@ footer{
       <option value="ollama">本地 Ollama</option>
      </select>
      <input id="model" placeholder="模型名称">
-     <input id="baseUrl" class="span-2" placeholder="接口地址 (https://...)">
-     <input id="key" class="span-2" type="password" placeholder="API 密钥">
+     <input id="baseUrl" class="span-2" placeholder="接口网址 (https://...)">
+     <input id="key" class="span-2" type="password" placeholder="服务密钥（保存后自动加密存放）">
+     <input id="token" class="span-2" type="password" placeholder="访问密码（仅设置了密码才需要填）">
     </div>
-    <div class="sheet-sep"></div>
-    <input id="token" type="password" placeholder="访问令牌（可选）">
     <div class="sheet-actions">
-     <button id="saveKey">保存配置</button>
-     <button class="pill-btn" id="testKey">测连通</button>
-     <button class="pill-btn" id="tryScreen">试跑筛选</button>
+     <button id="saveKey" type="button">保存设置</button>
+     <button class="pill-btn" id="testKey" type="button">测试连接</button>
     </div>
-   </div>
+   </details>
   </div>
  </div>
+
  <div class="composer">
-  <textarea id="input" rows="1" placeholder="说一件要办的事，或 /screen 粘贴 JD…"></textarea>
-  <button id="send" aria-label="发送">
-   <svg class="ic-send" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
-   <svg class="ic-stop" width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="4" width="16" height="16" rx="3.5"/></svg>
+  <textarea id="input" rows="1" placeholder="把招聘岗位文字粘贴到这里…"></textarea>
+  <button id="send" aria-label="帮我看">
+   <svg class="ic-send" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 5l7 7-7 7"/></svg>
+   <svg class="ic-stop" width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="4" width="16" height="16" rx="3"/></svg>
+   <span id="sendTxt">帮我看</span>
   </button>
  </div>
 </footer>
@@ -2006,7 +2052,9 @@ footer{
 const $=id=>document.getElementById(id);
 const esc=t=>String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let sessionId=null,hasKeyState=false,busy=false,activeRunId=null,abortCtrl=null,cfgOpen=false;
-let pinnedBottom=true,scrollRaf=0,resizeRaf=0,lastInputLen=0,lastInputH=36,lastReady='';
+let pinnedBottom=true,forceScroll=false,scrollRaf=0,resizeRaf=0,lastInputLen=0,lastInputH=38,lastReady='';
+const DEMO_PASS='AI评测实习生｜深圳南山｜负责大模型评测集设计、回答质量评估与提示词优化，200元/天';
+const DEMO_REJECT='短视频剪辑与直播运营实习生｜负责抖音视频剪辑、直播间场控及数据标注，要求英语六级';
 const PRESETS={
  deepseek:['https://api.deepseek.com/v1','deepseek-chat'],
  openai:['https://api.openai.com/v1','gpt-4o-mini'],
@@ -2015,37 +2063,40 @@ const PRESETS={
  ollama:['http://127.0.0.1:11434/v1','qwen2.5:7b']
 };
 const TOOL_META={
- write_file:['写入文件',a=>a.path||''],
- read_file:['读取文件',a=>a.path||''],
- edit_file:['编辑文件',a=>a.path||''],
- search_files:['搜索代码',a=>a.pattern||''],
- list_files:['浏览工作区',a=>a.path||'.'],
- shell:['执行命令',a=>a.command||''],
- fetch_url:['抓取网页',a=>{try{return new URL(a.url).hostname;}catch(e){return a.url||'';}}],
- evaluate_job:['初筛岗位',a=>(a.text||'').slice(0,26)],
- evaluate_job_deep:['深度评估',a=>(a.text||'').slice(0,26)],
- list_jobs:['查阅评估',a=>a.verdict||a.query||'最近记录'],
- rules_get:['读取规则',()=>''],
- remember:['写入记忆',a=>(a.note||'').slice(0,26)],
- recall:['检索记忆',a=>a.query||'近期'],
- forget:['删除记忆',a=>a.id?('#'+a.id):''],
- plan:['制定计划',a=>Array.isArray(a.steps)?(a.steps.length+' 步'):''],
- plan_get:['读取计划',()=>''],
- plan_update:['更新进度',a=>a.step||''],
- schedule:['新建定时',a=>a.every_min?('每 '+a.every_min+' 分钟'):''],
- schedule_list:['查看定时',()=>''],
- schedule_pause:['切换定时',a=>a.id?('#'+a.id):''],
- schedule_delete:['删除定时',a=>a.id?('#'+a.id):'']
+ write_file:['保存文件',a=>a.path||''],
+ read_file:['查看文件',a=>a.path||''],
+ edit_file:['更新记录',a=>a.path||''],
+ search_files:['查找内容',a=>a.pattern||''],
+ list_files:['查看资料',a=>a.path||'.'],
+ shell:['核对信息',a=>a.command||''],
+ fetch_url:['打开网页',a=>{try{return new URL(a.url).hostname;}catch(e){return a.url||'';}}],
+ evaluate_job:['对照标准初筛',a=>(a.text||'').slice(0,22)],
+ evaluate_job_deep:['仔细分析岗位',a=>(a.text||'').slice(0,22)],
+ list_jobs:['翻看历史判定',a=>a.verdict||a.query||'最近记录'],
+ rules_get:['读取筛选标准',()=>''],
+ remember:['记住偏好',a=>(a.note||'').slice(0,22)],
+ recall:['回想偏好',a=>a.query||'近期'],
+ forget:['删掉记忆',a=>a.id?('#'+a.id):''],
+ plan:['列出步骤',a=>Array.isArray(a.steps)?(a.steps.length+' 步'):''],
+ plan_get:['查看步骤',()=>''],
+ plan_update:['更新步骤',a=>a.step||''],
+ schedule:['设自动提醒',a=>a.every_min?('每 '+a.every_min+' 分钟'):''],
+ schedule_list:['查看提醒',()=>''],
+ schedule_pause:['开关提醒',a=>a.id?('#'+a.id):''],
+ schedule_delete:['删除提醒',a=>a.id?('#'+a.id):'']
 };
 const IC_CHECK='<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>';
 const IC_ERR='<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>';
 const IC_CHEV='<svg class="step-chev" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>';
+const IC_V_PASS='<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>';
+const IC_V_REJ='<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>';
+const IC_V_SKIP='<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M5 12h14"/></svg>';
 
-const logEl=$('log'),inEl=$('input'),sendBtn=$('send'),tokEl=$('token');
+const logEl=$('log'),inEl=$('input'),sendBtn=$('send'),sendTxt=$('sendTxt'),tokEl=$('token');
 tokEl.value=localStorage.getItem('agentToken')||'';
 tokEl.onchange=()=>{
  localStorage.setItem('agentToken',tokEl.value.trim());
- init().then(loadSess).catch(e=>add('assistant','令牌校验失败：'+e.message,true));
+ init().then(loadSess).catch(e=>add('assistant','访问密码不对：'+e.message,true));
 };
 
 logEl.addEventListener('scroll',()=>{
@@ -2064,18 +2115,15 @@ $('brandToggle').onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault
 
 function syncInputHeight(){
  resizeRaf=0;
- const v=inEl.value;
- const len=v.length;
+ const v=inEl.value,len=v.length;
  if(!len){
-  if(lastInputH!==36){inEl.style.height='';lastInputH=36;}
-  lastInputLen=0;
-  return;
+  if(lastInputH!==38){inEl.style.height='';lastInputH=38;}
+  lastInputLen=0;return;
  }
  if(len<lastInputLen){
   inEl.style.height='auto';
-  const nextH=Math.min(Math.max(inEl.scrollHeight,36),132);
-  inEl.style.height=nextH+'px';
-  lastInputH=nextH;
+  const nextH=Math.min(Math.max(inEl.scrollHeight,38),132);
+  inEl.style.height=nextH+'px';lastInputH=nextH;
  }else{
   const sh=inEl.scrollHeight;
   if(sh>lastInputH){
@@ -2093,12 +2141,13 @@ function autoResize(){
 inEl.addEventListener('input',autoResize);
 
 function scrollBottom(force){
- if(force)pinnedBottom=true;
- if(!pinnedBottom)return;
+ if(force){pinnedBottom=true;forceScroll=true;}
+ if(!pinnedBottom&&!forceScroll)return;
  if(!scrollRaf){
   scrollRaf=requestAnimationFrame(()=>{
    scrollRaf=0;
-   if(pinnedBottom)logEl.scrollTop=logEl.scrollHeight;
+   if(pinnedBottom||forceScroll){logEl.scrollTop=logEl.scrollHeight;pinnedBottom=true;}
+   forceScroll=false;
   });
  }
 }
@@ -2135,26 +2184,113 @@ function add(cls,text,isErr,target,animate){
  return d;
 }
 
+function verdictLabel(v){
+ if(v==='PASS')return {cls:'is-pass',title:'可以投',sub:'符合你的求职方向，没有踩坑项',icon:IC_V_PASS,short:'可以投'};
+ if(v==='REJECT')return {cls:'is-reject',title:'不推荐',sub:'踩中了你不投的条件，建议跳过',icon:IC_V_REJ,short:'不推荐'};
+ return {cls:'is-skip',title:'先跳过',sub:'没看到明显对口关键词，可以先放一放',icon:IC_V_SKIP,short:'先跳过'};
+}
+
+function detectVerdict(text,meta){
+ if(meta&&meta.verdict&&['PASS','REJECT','SKIP'].includes(meta.verdict))return meta;
+ const head=(text||'').slice(0,180);
+ const m=head.match(/(?:结论|判定|结果|verdict)[^\\n]{0,16}\\b(PASS|REJECT|SKIP)\\b/i)||head.match(/^\\s*(?:\\*{0,2})(PASS|REJECT|SKIP)\\b/i);
+ if(m)return {verdict:m[1].toUpperCase(),hits:[],rejects:[]};
+ return null;
+}
+
+function renderCleanHtml(text){
+ let s=esc(String(text||'').trim());
+ s=s.replace(/\\*\\*([^\\n*]+?)\\*\\*/g,'<strong>$1</strong>');
+ s=s.replace(/`([^\\n`]+?)`/g,'<code>$1</code>');
+ return s;
+}
+
+function applyRichCard(msgEl,finalText,verdictMeta,wrapEl,isErr){
+ if(isErr){
+  msgEl.className='msg assistant is-error';
+  msgEl.textContent=finalText||'出错了，请稍后再试';
+  return;
+ }
+ const vInfo=detectVerdict(finalText,verdictMeta);
+ if(!vInfo){
+  msgEl.className='msg assistant';
+  msgEl.innerHTML=renderCleanHtml(finalText);
+  return;
+ }
+ const ui=verdictLabel(vInfo.verdict);
+ msgEl.className='msg assistant has-verdict';
+ const hits=Array.isArray(vInfo.hits)?vInfo.hits:[];
+ const rejects=Array.isArray(vInfo.rejects)?vInfo.rejects:[];
+ let tagsHtml='';
+ if(hits.length||rejects.length){
+  const parts=[];
+  for(const h of hits)parts.push('<span class="v-tag is-hit">对口：'+esc(h)+'</span>');
+  for(const r of rejects)parts.push('<span class="v-tag is-rej">避坑：'+esc(r)+'</span>');
+  tagsHtml='<div class="verdict-tags">'+parts.join('')+'</div>';
+ }
+ const cleanText=String(finalText||'').trim();
+ const lines=cleanText.split('\\n').filter(Boolean);
+ const isLong=cleanText.length>220||lines.length>5;
+ const shortText=isLong?(lines.slice(0,4).join('\\n').slice(0,220)+'…'):cleanText;
+ msgEl.innerHTML=
+  '<div class="verdict-head '+ui.cls+'">'+
+   '<span class="verdict-icon" aria-hidden="true">'+ui.icon+'</span>'+
+   '<div class="verdict-meta">'+
+    '<div class="verdict-title">'+esc(ui.title)+'</div>'+
+    '<div class="verdict-sub">'+esc(ui.sub)+'</div>'+
+   '</div>'+
+  '</div>'+
+  tagsHtml+
+  '<div class="verdict-body"><div class="v-text">'+renderCleanHtml(shortText)+'</div>'+
+  (isLong?'<button type="button" class="verdict-more">展开全部说明 ▾</button>':'')+
+  '</div>';
+ if(isLong){
+  const btn=msgEl.querySelector('.verdict-more');
+  const txt=msgEl.querySelector('.v-text');
+  let expanded=false;
+  btn.onclick=()=>{
+   expanded=!expanded;
+   txt.innerHTML=renderCleanHtml(expanded?cleanText:shortText);
+   btn.textContent=expanded?'收起详细说明 ▴':'展开全部说明 ▾';
+  };
+ }
+ if(wrapEl&&!wrapEl.querySelector('.next-row')){
+  const next=document.createElement('div');
+  next.className='next-row';
+  const altLabel=vInfo.verdict==='PASS'?'再看一个「不推荐」的例子':'再看一个「可以投」的例子';
+  const altText=vInfo.verdict==='PASS'?DEMO_REJECT:DEMO_PASS;
+  const b1=document.createElement('button');
+  b1.type='button';b1.className='next-btn';b1.textContent=altLabel;
+  b1.onclick=()=>runQuick(altText);
+  const b2=document.createElement('button');
+  b2.type='button';b2.className='next-btn';b2.textContent='重新开始';
+  b2.onclick=()=>$('newChat').click();
+  next.appendChild(b1);next.appendChild(b2);
+  wrapEl.appendChild(next);
+ }
+}
+
 function summarizeResult(tool,res){
  if(res==null)return {label:'完成',tone:''};
  if(typeof res==='string'){
-  try{res=JSON.parse(res);}catch(e){return {label:res.slice(0,22),tone:''};}
+  try{res=JSON.parse(res);}catch(e){return {label:res.slice(0,18),tone:''};}
  }
  if(res.error)return {label:'失败',tone:'danger'};
  if(res.verdict){
+  const v=verdictLabel(res.verdict);
   const t=res.verdict==='PASS'?'accent':(res.verdict==='REJECT'?'danger':'');
-  return {label:res.verdict,tone:t};
+  return {label:v.short,tone:t};
  }
- if(typeof res.written==='string')return {label:(res.bytes||0)+' B',tone:'accent'};
+ if(typeof res.written==='string')return {label:'已保存',tone:'accent'};
  if(typeof res.edited==='string')return {label:'已更新',tone:'accent'};
- if(typeof res.content==='string')return {label:res.total_chars?(res.total_chars+' 字'):'已读取',tone:''};
- if(Array.isArray(res.files))return {label:res.files.length+' 个文件',tone:''};
- if(Array.isArray(res.matches))return {label:res.matches.length+' 处命中',tone:''};
- if(typeof res.exit==='number')return {label:'exit '+res.exit,tone:res.exit===0?'':'danger'};
- if(res.remembered)return {label:res.id?('#'+res.id):'已记住',tone:'accent'};
+ if(typeof res.content==='string')return {label:'已查看',tone:''};
+ if(Array.isArray(res.files))return {label:res.files.length+' 项',tone:''};
+ if(Array.isArray(res.matches))return {label:res.matches.length+' 处',tone:''};
+ if(typeof res.exit==='number')return {label:res.exit===0?'正常':'异常',tone:res.exit===0?'':'danger'};
+ if(res.remembered)return {label:'已记住',tone:'accent'};
  if(Array.isArray(res))return {label:res.length+' 条',tone:''};
  if(res.planned)return {label:res.planned.length+' 步',tone:'accent'};
- if(res.text)return {label:res.text.length+' 字',tone:''};
+ if(res.text)return {label:'已读取',tone:''};
  return {label:'完成',tone:''};
 }
 
@@ -2171,13 +2307,13 @@ function fmtStepDetail(args,res){
  return parts.join('\\n\\n')||'（无详情）';
 }
 
-function makeStep(tool,args,running,animate){
- const meta=TOOL_META[tool]||[tool||'工具',()=>''];
+function makeStep(tool,args,running){
+ const meta=TOOL_META[tool]||[tool||'步骤',()=>''];
  let parsedArgs=args;
  if(typeof args==='string'){try{parsedArgs=JSON.parse(args);}catch(e){parsedArgs={};}}
  const target=meta[1](parsedArgs||{})||'';
  const el=document.createElement('div');
- el.className='step '+(running?'is-running':'is-done')+(animate!==false?' is-live':'');
+ el.className='step '+(running?'is-running':'is-done');
  el.dataset.tool=tool||'';
  const head=document.createElement('button');
  head.type='button';head.className='step-head';
@@ -2191,14 +2327,13 @@ function makeStep(tool,args,running,animate){
   main.appendChild(tgt);
  }
  const badge=document.createElement('span');badge.className='step-badge';
- badge.textContent=running?'执行中':'完成';
+ badge.textContent=running?'进行中':'完成';
  head.appendChild(dot);head.appendChild(main);head.appendChild(badge);
  head.insertAdjacentHTML('beforeend',IC_CHEV);
  const body=document.createElement('div');body.className='step-body';
- const bodyIn=document.createElement('div');bodyIn.className='step-body-in';
  const code=document.createElement('pre');code.className='step-code';
  code.textContent=fmtStepDetail(args,undefined);
- bodyIn.appendChild(code);body.appendChild(bodyIn);
+ body.appendChild(code);
  el.appendChild(head);el.appendChild(body);
  head.onclick=()=>el.classList.toggle('is-open');
  return {
@@ -2216,7 +2351,7 @@ function makeStep(tool,args,running,animate){
   cancel(){
    if(!el.classList.contains('is-running'))return;
    el.classList.remove('is-running');el.classList.add('is-cancelled');
-   badge.textContent='已中止';
+   badge.textContent='已停止';
   }
  };
 }
@@ -2224,17 +2359,31 @@ function makeStep(tool,args,running,animate){
 function createTurn(){
  hideEmpty();
  const wrap=document.createElement('div');wrap.className='turn is-live';
- const trace=document.createElement('div');trace.className='trace';
  const status=document.createElement('div');status.className='status-row';
- status.innerHTML='<span class="wave" aria-hidden="true"><i></i><i></i><i></i></span><span class="status-txt">思考中</span>';
+ status.innerHTML='<span class="wave" aria-hidden="true"><i></i><i></i><i></i></span><span class="status-txt">正在看这个岗位…</span>';
  const statusTxt=status.querySelector('.status-txt');
  const msg=document.createElement('div');msg.className='msg assistant is-hidden';
- wrap.appendChild(trace);wrap.appendChild(status);wrap.appendChild(msg);
+ const procWrap=document.createElement('div');procWrap.className='proc-wrap';
+ const procBtn=document.createElement('button');procBtn.type='button';procBtn.className='proc-toggle';
+ const procLabel=document.createElement('span');procLabel.textContent='查看核对过程';
+ procBtn.appendChild(procLabel);
+ procBtn.insertAdjacentHTML('beforeend','<svg class="proc-chev" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>');
+ const trace=document.createElement('div');trace.className='trace';
+ procBtn.onclick=()=>procWrap.classList.toggle('is-open');
+ procWrap.appendChild(procBtn);procWrap.appendChild(trace);
+ wrap.appendChild(status);wrap.appendChild(msg);wrap.appendChild(procWrap);
  logEl.appendChild(wrap);
  checkLongLog();
  scrollBottom(true);
+
  const runningSteps=[];
+ let stepCount=0,verdictMeta=null;
  let pending=[],flushTimer=0,flushRaf=0,textNode=null,statusVisible=true,lastFlush=0;
+ function updateProcLabel(done){
+  if(!stepCount)return;
+  procWrap.classList.add('has-steps');
+  procLabel.textContent=done?('已核对 '+stepCount+' 步 · 查看过程'):('正在核对（第 '+stepCount+' 步）· 查看过程');
+ }
  function flushPending(){
   flushRaf=0;flushTimer=0;
   if(!pending.length)return;
@@ -2283,20 +2432,27 @@ function createTurn(){
   },
   startTool(tool,args){
    cancelFlush();
-   this.setStatus('');
+   const meta=TOOL_META[tool]||['核对信息'];
+   this.setStatus('正在'+meta[0]+'…');
    msg.classList.remove('is-streaming');
    msg.classList.add('is-hidden');
    msg.textContent='';textNode=null;
-   const st=makeStep(tool,args,true,true);
+   const st=makeStep(tool,args,true);
    trace.appendChild(st.el);
    runningSteps.push(st);
+   stepCount++;
+   updateProcLabel(false);
    scrollBottom(false);
   },
   endTool(tool,args,result){
-   const st=runningSteps.shift()||makeStep(tool,args,false,true);
-   if(!st.el.parentNode)trace.appendChild(st.el);
+   const st=runningSteps.shift()||makeStep(tool,args,false);
+   if(!st.el.parentNode){trace.appendChild(st.el);stepCount++;}
    st.finish(result);
-   this.setStatus('整理结果');
+   if(result&&typeof result==='object'&&result.verdict){
+    verdictMeta={verdict:result.verdict,hits:result.hits||[],rejects:result.rejects||[]};
+   }
+   updateProcLabel(false);
+   this.setStatus('正在整理结论…');
    scrollBottom(false);
   },
   stream(piece){
@@ -2304,22 +2460,23 @@ function createTurn(){
    pending.push(piece);
    scheduleFlush();
   },
-  done(finalText,isErr){
+  done(finalText,isErr,payload){
    flushPending();cancelFlush();
    runningSteps.splice(0).forEach(s=>s.cancel());
    this.setStatus('');
-   msg.classList.remove('is-streaming','is-hidden');
-   if(isErr)msg.classList.add('is-error');
-   if(finalText!==undefined&&(!textNode||textNode.data!==finalText)){
-    msg.textContent=finalText;
-    textNode=msg.firstChild;
+   updateProcLabel(true);
+   if(payload&&payload.verdict){
+    verdictMeta={verdict:payload.verdict,hits:payload.hits||[],rejects:payload.rejects||[]};
    }
-   scrollBottom(false);
+   msg.classList.remove('is-streaming','is-hidden');
+   applyRichCard(msg,finalText!==undefined?finalText:(textNode?textNode.data:''),verdictMeta,wrap,isErr);
+   scrollBottom(true);
   },
   cancelAll(){
    flushPending();cancelFlush();
    runningSteps.splice(0).forEach(s=>s.cancel());
    this.setStatus('');
+   updateProcLabel(true);
    msg.classList.remove('is-streaming');
   }
  };
@@ -2329,9 +2486,9 @@ async function init(){
  const s=await api('/api/state');
  hasKeyState=Boolean(s.hasKey);
  const modeEl=$('mode');
- modeEl.textContent=s.hasKey?s.model:'离线试跑';
+ modeEl.textContent=s.hasKey?'智能判断可用':'基础判断可用';
  modeEl.dataset.state=s.hasKey?'ready':'offline';
- $('cfgBtn').dataset.dot=s.hasKey?'0':'1';
+ $('cfgBtn').dataset.dot='0';
  if(s.baseUrl)$('baseUrl').value=s.baseUrl;
  if(s.model)$('model').value=s.model;
 }
@@ -2346,24 +2503,28 @@ $('saveKey').onclick=async()=>{
   const k=$('key').value.trim();if(k||!hasKeyState)payload.key=k;
   const r=await api('/api/key',payload);$('key').value='';await init();
   setCfgOpen(false);
-  add('assistant','已连接 '+r.model+'，可以直接交办任务。');
+  add('assistant','设置已保存，现在可以正常使用了。');
  }catch(e){add('assistant','保存失败：'+e.message,true);}
 };
 $('testKey').onclick=async()=>{
  setCfgOpen(false);
- const turn=createTurn();turn.setStatus('测试连通性');
+ const turn=createTurn();turn.setStatus('正在测试连接…');
  try{
   const r=await api('/api/test_key',{});
-  turn.done(r.ok?('连通正常 · '+r.model+'（'+r.latency_ms+'ms）'):('连通失败：'+r.error),!r.ok);
- }catch(e){turn.done('连通测试出错：'+e.message,true);}
+  turn.done(r.ok?('连接正常（响应 '+r.latency_ms+' 毫秒）'):('连接失败：'+r.error),!r.ok);
+ }catch(e){turn.done('连接测试出错：'+e.message,true);}
 };
-$('tryScreen').onclick=()=>{
+function runQuick(text){
+ if(busy)return;
  setCfgOpen(false);
- inEl.value='/screen AI评测实习生 深圳南山 负责大模型评测与提示词优化 200元/天';
- autoResize();send();
-};
+ inEl.value=text;
+ autoResize();
+ send();
+}
+$('tryScreen').onclick=()=>runQuick(DEMO_PASS);
 $('newChat').onclick=()=>{
  if(busy)return;
+ setCfgOpen(false);
  sessionId=null;$('sess').value='';
  clearLog(true);inEl.focus();
 };
@@ -2371,7 +2532,8 @@ $('newChat').onclick=()=>{
 function setBusy(on){
  busy=on;
  sendBtn.classList.toggle('is-busy',on);
- sendBtn.setAttribute('aria-label',on?'停止':'发送');
+ sendTxt.textContent=on?'停一下':'帮我看';
+ sendBtn.setAttribute('aria-label',on?'停一下':'帮我看');
  inEl.disabled=on;
 }
 async function stopRun(){
@@ -2386,9 +2548,8 @@ async function send(){
  setCfgOpen(false);
  setBusy(true);activeRunId=null;abortCtrl=new AbortController();
  inEl.value='';autoResize();
- add('user',text);
+ add('user',text.replace(/^\\/screen\\s+/,''));
  const turn=createTurn();let streamed=false;
- const needsKey=!hasKeyState&&!text.startsWith('/screen ');
  try{
   const resp=await fetch('/api/chat/stream',{method:'POST',
    headers:{'Content-Type':'application/json','X-Agent-Token':localStorage.getItem('agentToken')||''},
@@ -2414,29 +2575,26 @@ async function send(){
     else if(evName==='tool_end'){turn.endTool(payload.tool,payload.args,payload.result);}
     else if(evName==='done'){
      if(payload.sessionId)sessionId=payload.sessionId;
-     turn.done(payload.final||'');
-     if(needsKey)setCfgOpen(true);
+     turn.done(payload.final||'',false,payload);
      loadSess();
     }
-    else if(evName==='cancelled'){turn.done(payload.final||'（已中止）');loadSess();}
-    else if(evName==='error'){turn.done('出错：'+(payload.error||'未知错误'),true);}
+    else if(evName==='cancelled'){turn.done(payload.final||'已帮你停下来了。');loadSess();}
+    else if(evName==='error'){turn.done('出错了：'+(payload.error||'请稍后再试'),true);}
    }
   }
  }catch(e){
   if(e.name==='AbortError'){
    turn.cancelAll();
-   if(!streamed)turn.done('（已中止）');
+   if(!streamed)turn.done('已帮你停下来了。');
   }else{
-   turn.done('出错：'+e.message,true);
+   turn.done('出错了：'+e.message,true);
   }
  }finally{
   setBusy(false);activeRunId=null;abortCtrl=null;autoResize();inEl.focus();
  }
 }
 
-document.querySelectorAll('.chip').forEach(c=>c.onclick=()=>{
- inEl.value=c.dataset.fill;autoResize();inEl.focus();
-});
+document.querySelectorAll('.chip').forEach(c=>c.onclick=()=>runQuick(c.dataset.fill));
 sendBtn.onclick=send;
 inEl.addEventListener('keydown',e=>{
  if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send();}
@@ -2444,63 +2602,79 @@ inEl.addEventListener('keydown',e=>{
 
 $('sess').onchange=async()=>{
  if(!$('sess').value||busy)return;
+ setCfgOpen(false);
  try{
   const r=await api('/api/sessions/'+$('sess').value);
   sessionId=r.sessionId;clearLog(false);
   const frag=document.createDocumentFragment();
-  let curTrace=null;const stepById={};const stepQueue=[];
+  let curWrap=null,curTrace=null,curProc=null,curCount=0,curVerdict=null;
+  const stepById={};const stepQueue=[];
+  function ensureTurn(){
+   if(curWrap)return;
+   curWrap=document.createElement('div');curWrap.className='turn';
+   curProc=document.createElement('div');curProc.className='proc-wrap';
+   const btn=document.createElement('button');btn.type='button';btn.className='proc-toggle';
+   btn.innerHTML='<span class="plbl">查看核对过程</span><svg class="proc-chev" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>';
+   curTrace=document.createElement('div');curTrace.className='trace';
+   btn.onclick=()=>curProc.classList.toggle('is-open');
+   curProc.appendChild(btn);curProc.appendChild(curTrace);
+   curWrap.appendChild(curProc);
+   frag.appendChild(curWrap);
+   curCount=0;curVerdict=null;
+  }
   for(const m of r.messages){
    if(m.role==='assistant'&&!m.content&&m.tool_calls)continue;
    if(m.role==='user'){
-    curTrace=null;add('user',m.content,false,frag,false);
+    curWrap=null;curTrace=null;curProc=null;curCount=0;curVerdict=null;
+    add('user',m.content.replace(/^\\/screen\\s+/,''),false,frag,false);
    }else if(m.role==='tool_call'){
-    if(!curTrace){
-     const wrap=document.createElement('div');wrap.className='turn';
-     curTrace=document.createElement('div');curTrace.className='trace';
-     wrap.appendChild(curTrace);frag.appendChild(wrap);
-    }
+    ensureTurn();
     const calls=Array.isArray(m.tool_calls)&&m.tool_calls.length?m.tool_calls:[{id:'',name:'tool',arguments:m.content}];
     for(const c of calls){
-     const st=makeStep(c.name,c.arguments,false,false);
+     const st=makeStep(c.name,c.arguments,false);
      curTrace.appendChild(st.el);
      if(c.id)stepById[c.id]=st;
      stepQueue.push(st);
+     curCount++;
     }
+    curProc.classList.add('has-steps');
+    curProc.querySelector('.plbl').textContent='已核对 '+curCount+' 步 · 查看过程';
    }else if(m.role==='tool'){
     const st=(m.tool_call_id&&stepById[m.tool_call_id])||stepQueue.shift();
     if(st){
      let parsed=m.content;try{parsed=JSON.parse(m.content);}catch(e){}
      st.finish(parsed);
+     if(parsed&&typeof parsed==='object'&&parsed.verdict){
+      curVerdict={verdict:parsed.verdict,hits:parsed.hits||[],rejects:parsed.rejects||[]};
+     }
     }else{
      add('assistant',m.content,false,frag,false);
     }
    }else{
-    if(curTrace&&curTrace.parentNode){
-     const d=document.createElement('div');d.className='msg assistant';d.textContent=m.content;
-     curTrace.parentNode.appendChild(d);
-     curTrace=null;
-    }else{
-     add('assistant',m.content,false,frag,false);
-    }
+    ensureTurn();
+    const d=document.createElement('div');d.className='msg assistant';
+    curWrap.insertBefore(d,curProc);
+    applyRichCard(d,m.content,curVerdict,curWrap,false);
+    curWrap=null;curTrace=null;curProc=null;curCount=0;curVerdict=null;
    }
   }
   logEl.appendChild(frag);
   scrollBottom(true);
- }catch(e){add('assistant','加载失败：'+e.message,true);}
+ }catch(e){add('assistant','读取记录失败：'+e.message,true);}
 };
 
 async function loadSess(){
  const s=await api('/api/state');
  const cur=sessionId?String(sessionId):'';
- $('sess').innerHTML='<option value="">历史</option>'+s.sessions.map(x=>
-  `<option value="${Number(x.id)}">${Number(x.id)}. ${esc(x.title)}</option>`).join('');
+ $('sess').innerHTML='<option value="">选择之前的记录…</option>'+s.sessions.map(x=>
+  `<option value="${Number(x.id)}">${Number(x.id)}. ${esc(x.title.replace(/^\\/screen\\s+/,''))}</option>`).join('');
  if(cur)$('sess').value=cur;
 }
 
 init().then(loadSess).catch(e=>{
- $('mode').textContent='需验证';
- if(e.status===401){setCfgOpen(true);tokEl.focus();}
- add('assistant','初始化失败：'+e.message,true);
+ $('mode').textContent='需要密码';
+ if(e.status===401){setCfgOpen(true);$('advCfg').open=true;tokEl.focus();}
+ add('assistant','还没准备好：'+e.message,true);
 });
 </script></body></html>"""
 
@@ -2823,8 +2997,11 @@ class Handler(BaseHTTPRequestHandler):
                                  "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
                                  "connect-src 'self'; base-uri 'none'; frame-ancestors 'none'")
                 self.end_headers()
-                if text.strip().startswith("/screen "):
-                    jd = text.strip()[8:].strip()
+                raw_t = text.strip()
+                jd = raw_t[8:].strip() if raw_t.startswith("/screen ") else raw_t
+                if not jd:
+                    ev = (f"event: done\ndata: {json.dumps({'final': '请把招聘岗位文字粘贴进来，我马上帮你看。', 'sessionId': data.get('sessionId')}, ensure_ascii=False)}\n\n").encode("utf-8")
+                else:
                     con = self.open_db()
                     try:
                         kw = json.loads(con.execute("SELECT value FROM settings WHERE key='keywords'").fetchone()[0])
@@ -2833,17 +3010,21 @@ class Handler(BaseHTTPRequestHandler):
                         con.execute("INSERT INTO jobs(ts,text,verdict,hits,rejects,note) VALUES(?,?,?,?,?,?)",
                                     (int(time.time()), jd, r["verdict"],
                                      json.dumps(r["hits"], ensure_ascii=False),
-                                     json.dumps(r["rejects"], ensure_ascii=False), "离线 /screen 试跑"))
+                                     json.dumps(r["rejects"], ensure_ascii=False), "快速规则判定"))
                         con.commit()
                     finally:
                         con.close()
-                    final_msg = (f"离线关键词初筛结论：{r['verdict']}\n"
-                                 f"命中关键词：{'、'.join(r['hits']) or '无'}\n"
-                                 f"命中硬拒：{'、'.join(r['rejects']) or '无'}\n"
-                                 "（配置模型密钥后可启用完整多步工具循环与语义复核）")
-                    ev = (f"event: done\ndata: {json.dumps({'final': final_msg, 'verdict': r['verdict'], 'sessionId': data.get('sessionId')}, ensure_ascii=False)}\n\n").encode("utf-8")
-                else:
-                    ev = (f"event: done\ndata: {json.dumps({'final': '还没填密钥，先在下方粘贴保存（也可输入 /screen 岗位描述 直接离线试跑）。', 'sessionId': data.get('sessionId')}, ensure_ascii=False)}\n\n").encode("utf-8")
+                    if r["verdict"] == "PASS":
+                        final_msg = (f"这个岗位符合你的方向（命中：{'、'.join(r['hits']) or '对口方向'}），没有发现不投项，建议投递。\n"
+                                     "提示：想调整「想投/不投」标准，点右上角「更多 → 调整筛选标准」。")
+                    elif r["verdict"] == "REJECT":
+                        final_msg = (f"这个岗位踩中了你不投的条件（{'、'.join(r['rejects']) or '不投项'}），建议直接跳过。\n"
+                                     "提示：如想放宽条件，可点右上角「更多 → 调整筛选标准」修改。")
+                    else:
+                        final_msg = ("暂未看到你设置的想投关键词，建议先放一放。\n"
+                                     "提示：如果你对这类岗位有兴趣，点右上角「更多 → 调整筛选标准」加上相关词，或接入 AI 模型做深入判断。")
+                    step_ev = (f"event: tool_end\ndata: {json.dumps({'tool': 'evaluate_job', 'args': {'text': jd}, 'result': r}, ensure_ascii=False)}\n\n").encode("utf-8")
+                    ev = step_ev + (f"event: done\ndata: {json.dumps({'final': final_msg, 'verdict': r['verdict'], 'hits': r['hits'], 'rejects': r['rejects'], 'sessionId': data.get('sessionId')}, ensure_ascii=False)}\n\n").encode("utf-8")
                 try:
                     self.wfile.write(ev); self.wfile.flush()
                 except OSError:
