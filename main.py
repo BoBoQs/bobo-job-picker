@@ -962,9 +962,166 @@ def run(task):
     _chmod_private(EVAL)
     return steps
 
-if __name__ == "__main__":
+def _cli_open_db():
+    db_path = BASE / "agent.db"
+    con = sqlite3.connect(db_path, timeout=10)
+    _chmod_private(db_path)
+    _ensure_memory_schema(con)
+    return con
+
+
+def _cli_main(argv):
+    import argparse
+    import browser_job
+    import scheduler
+
+    cmd = argv[0] if argv else ""
+    if cmd == "schedule":
+        ap = argparse.ArgumentParser(prog="python3 main.py schedule")
+        ap.add_argument("--day", default=None)
+        ap.add_argument("--status", action="store_true")
+        ap.add_argument("--enable", action="store_true")
+        ap.add_argument("--disable", action="store_true")
+        ap.add_argument("--skip-slot", type=int, default=None)
+        ap.add_argument("--force-plan", action="store_true")
+        ap.add_argument("--num-windows", type=int, default=scheduler.DEFAULT_NUM_WINDOWS)
+        ap.add_argument("--probes", action="store_true")
+        ap.add_argument("--json", action="store_true")
+        args = ap.parse_args(argv[1:])
+        con = _cli_open_db()
+        try:
+            scheduler.ensure_scheduler_tables(con)
+            if args.enable and args.disable:
+                print("cannot pass both --enable and --disable", file=sys.stderr)
+                return 2
+            if args.enable:
+                scheduler.set_scheduler_enabled(con, True)
+            if args.disable:
+                scheduler.set_scheduler_enabled(con, False)
+            if args.force_plan:
+                scheduler.get_or_create_daily_plan(
+                    con, day=args.day, num_windows=args.num_windows, force=True
+                )
+            else:
+                scheduler.get_or_create_daily_plan(
+                    con, day=args.day, num_windows=args.num_windows
+                )
+            if args.skip_slot is not None:
+                cur_day = args.day or browser_job.bj_now()["day"]
+                scheduler.mark_slot_skipped(con, cur_day, args.skip_slot, "manual_skip")
+            st = scheduler.get_scheduler_status(
+                con, day=args.day, include_probes=bool(args.probes), ensure_plan=False
+            )
+        finally:
+            con.close()
+        if args.json:
+            print(json.dumps(st, ensure_ascii=False, indent=2))
+        else:
+            print(f"Day: {st['day']} | enabled={st['enabled']} | window={st['win_start']}-{st['win_end']} | greeted={st['today_greeted']} | safety_cap={st['safety_cap']} (NOT a goal)")
+            for sl in st["slots"]:
+                print(f"  slot#{sl['slot_id']} {sl['start_label']}-{sl['end_label']} ({sl['duration_min']}m) kw<={sl['max_keywords']} g<={sl['max_greets']} enabled={sl['enabled']} status={sl['status']} sent={sl['sent']} {sl['stop_reason']}")
+            if args.probes:
+                print(f"  boss_busy={st['boss_busy']['busy']} exit_gate={st['exit_gate']['code']} cdp_ok={st['cdp']['ok']}")
+        return 0
+
+    if cmd == "run-today":
+        ap = argparse.ArgumentParser(prog="python3 main.py run-today")
+        ap.add_argument("--day", default=None)
+        ap.add_argument("--slot", type=int, default=None)
+        ap.add_argument("--live", action="store_true")
+        ap.add_argument("--wait-sec", type=int, default=0)
+        ap.add_argument("--include-missed", action="store_true")
+        ap.add_argument("--facts-file", default=None)
+        ap.add_argument("--style-file", default=None)
+        ap.add_argument("--keyword-file", default=None)
+        ap.add_argument("--json", action="store_true")
+        args = ap.parse_args(argv[1:])
+        con = _cli_open_db()
+        try:
+            res = scheduler.run_slot(
+                con,
+                day=args.day,
+                slot_id=args.slot,
+                dry_run=not args.live,
+                confirm_real_send=bool(args.live),
+                wait_sec=args.wait_sec,
+                skip_missed=not args.include_missed,
+                facts_file=args.facts_file,
+                style_file=args.style_file,
+                keyword_file=args.keyword_file,
+            )
+        finally:
+            con.close()
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res.get("ok") or res.get("skipped") else 1
+
+    if cmd == "accept-live":
+        ap = argparse.ArgumentParser(prog="python3 main.py accept-live")
+        ap.add_argument("--max-greets", type=int, default=2)
+        ap.add_argument("--live", action="store_true")
+        ap.add_argument("--browse", action="store_true")
+        ap.add_argument("--wait-sec", type=int, default=0)
+        ap.add_argument("--keywords", default="")
+        ap.add_argument("--facts-file", default=None)
+        ap.add_argument("--style-file", default=None)
+        ap.add_argument("--keyword-file", default=None)
+        ap.add_argument("--json", action="store_true")
+        args = ap.parse_args(argv[1:])
+        kws = [k.strip() for k in args.keywords.split(",") if k.strip()] if args.keywords else None
+        con = _cli_open_db()
+        try:
+            res = scheduler.accept_live(
+                con,
+                max_greets=args.max_greets,
+                live=bool(args.live),
+                browse=bool(args.browse),
+                wait_sec=args.wait_sec,
+                keywords=kws,
+                facts_file=args.facts_file,
+                style_file=args.style_file,
+                keyword_file=args.keyword_file,
+            )
+        finally:
+            con.close()
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0 if res.get("ok") else 1
+
+    if cmd == "greet-test":
+        ap = argparse.ArgumentParser(prog="python3 main.py greet-test")
+        ap.add_argument("--facts-file", default=None)
+        ap.add_argument("--style-file", default=None)
+        ap.add_argument("--json", action="store_true")
+        args = ap.parse_args(argv[1:])
+        con = _cli_open_db()
+        try:
+            browser_job.ensure_job_tables(con)
+            results = []
+            for jd in scheduler.GREET_TEST_JDS:
+                gr = browser_job.generate_greeting(
+                    jd, con=con, facts_file=args.facts_file, style_file=args.style_file
+                )
+                qr = browser_job.greeting_quality_report(gr.get("text", "")) if gr.get("ok") else {"ok": False, "errors": [gr.get("error", "failed")]}
+                results.append({
+                    "direction": jd["direction"],
+                    "source": jd["source"],
+                    "title": jd["title"],
+                    "gen": gr,
+                    "quality": qr,
+                })
+        finally:
+            con.close()
+        all_ok = all(r["gen"].get("ok") and r["quality"].get("ok") for r in results)
+        print(json.dumps({"ok": all_ok, "model": MODEL, "base_url": BASE_URL, "results": results}, ensure_ascii=False, indent=2))
+        return 0 if all_ok else 1
+
     if not KEY:
-        print("missing LLM_API_KEY in .env"); sys.exit(1)
-    task = " ".join(sys.argv[1:]) or "介绍你自己"
+        print("missing LLM_API_KEY in .env")
+        return 1
+    task = " ".join(argv) or "介绍你自己"
     for s in run(task):
         print(json.dumps(s, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(_cli_main(sys.argv[1:]))

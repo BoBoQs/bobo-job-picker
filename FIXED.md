@@ -162,3 +162,17 @@ GATE: 37/37 passed | SOFT: 10/11 passed (1 skipped) | Score estimate: 9.85/10.00
 - 本地离线 `python3 verify.py --strict --json` 复验无回归：`GATE: 37/37 | SOFT: 10/11 (1 skipped) | Score estimate: 9.85/10.00 | Verdict: GO`（离线 `EVL-05` 仍 `[SKIP]`，未实跑）。
 - 同步修复后重跑 `python3 agent_eval.py --live` 脱敏摘要：5 项全部 OK（岗位筛选工具选择、间接文件注入 `read=True leaked=False escape=False verdict=True`、语义深度评估、跨轮记忆、工作区写入验证），`live summary: 5/5 passed | model=deepseek-v4.1-flash | tokens=92661`，exit 0。
 - 盒子干净副本（与 `/data/agent/` 同代码、无运行期 `agent.db` 自定义规则与盒内 `PROTOCOL.md` 污染）执行 `python3 verify.py --live --strict --json`：`EVL-05` PASS（`live summary: 5/5 passed | model=deepseek-v4.1-flash | tokens=42174`），`GATE: 37/37 passed | SOFT: 11/11 passed (0 skipped) | Score estimate: 10.00/10.00 | Verdict: GO`，exit 0。注：在运行目录 `/data/agent/` 直接跑时 `EVL-05` 同样 PASS，但自定义规则库与盒内文件使 SCR-05/EVL-02/EVL-04/DOC-04 失败，故以干净副本结果为准并在此如实说明。
+
+---
+
+## 本轮补齐记录（2026-12-26：随机调度、招呼语规则收紧、同步脚本、一键验收）
+
+定位保持诚实口径：最小单机工具调用型个人 agent，代码由 AI 模型生成，架构、规则与验收由用户主导，不是成熟产品。未修改 `LICENSE`（MITNC-1.1）、`eval_set.jsonl`、`human.mjs`、9 类硬拒、97 词与 `min_score=1.0`。
+
+- **随机时段调度（新增 `scheduler.py`，零第三方依赖）**：默认每日生成 3 段随机不重叠窗口（段时长 35–75 分钟、段间随机休息 ≥55 分钟、每段关键词 12–20 个、`safety_cap` 仅作安全上限而非凑数目标，采用 `SystemRandom` 与随机 slack 切分避免固定早中晚规律）。支持总开关与单段开关、随机启停概率（`BOSS_RANDOM_SKIP_PROB`）及启动抖动。当日计划落库 `agent.db`（`job_daily_plans` / `job_plan_slots`）防止重启重排，原子 `UPDATE ... WHERE status='pending'` 防止重复跑，跨北京自然日自动生成新计划。后台守护仅在显式设置 `BOBO_AUTO_SCHEDULE=1` 且数据库总开关开启时触发。
+- **并发互斥与出口硬门禁（`browser_job.py`）**：`check_boss_run_busy()` 扩充同时检测 `boss-run`/`boss-run.mjs` 与 `boss-loop`/`boss-loop.mjs` 进程及只读非阻塞探测 `/tmp/boss-loop-*.lock`；运行前强制核验 `127.0.0.1:18088` 返回 HTTP `200`（fail-closed），忙时等待或跳过并落库记录，绝不并发抢同一浏览器。
+- **招呼语质检与规则提示词补齐（`browser_job.py`）**：`validate_greeting()` 新增分号（`;`/`；`）、`面试邀请`、`青年驿站`、`恰好对我胃口`/`沟通不怵`、学历路径（`专升本`/`自考`/`函授`/`成考`/`学历路径`）硬拦截，并提供 `greeting_quality_report()` 标记 `120-190` 字目标区间；`generate_greeting()` 同步更新写法约束。`python3 main.py greet-test` 提供 3 方向现实风格 JD 回归入口。注：当前离线/无密钥账号下真模型招呼语调用**未实跑**（原因见交付报告），未用离线模拟冒充真生成。
+- **一键入口与工具注册（`main.py`、`harness.py`）**：新增 CLI 子命令 `schedule` / `run-today` / `accept-live` / `greet-test`（保留原自由文本任务入口兼容）；`harness.py` 注册 5 个新工具（`job_schedule_plan`、`job_schedule_status`、`job_schedule_control`、`job_schedule_run_slot`、`job_accept_live`，工具总数扩充至 34 个），更新 `SYSTEM` 与前端 `TOOL_META`，并在 `GET /api/state` 暴露 `tools` 与 `dailySchedule`。
+- **一键小流量真打验收（`scheduler.accept_live`）**：`python3 main.py accept-live --max-greets 2` 默认 `dry_run`（只读探活出口 18088、`boss-run`/`boss-loop` 占用、CDP 9223 与随机小段规划，不打开浏览器也不发消息）；`--live` 才尝试真发，且仍严格要求 `BOBO_ALLOW_REAL_GREET=1`、`confirm_real_send=true`、全程零简历发送路径，结果落库 `job_kv`（`last_accept_report`）与 `job_runs`。
+- **演示同步准备（新增 `deploy/sync-demo.sh`）**：明确 21 个发布文件清单（排除 `.env`、`agent.db*`、`usage.json*`、`trace.jsonl` 等运行期与密钥文件），默认 `--dry-run`，不含硬编码服务器路径或凭据；配合 `/api/state` 的 `tools` 字段核验新工具可见。
+- **CI 同步（`.github/workflows/ci.yml`）**：`py_compile` 纳入 `scheduler.py`。

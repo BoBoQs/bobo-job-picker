@@ -15,6 +15,7 @@ import os
 import random
 import re
 import shlex
+import socket
 import subprocess
 import time
 import urllib.request
@@ -784,6 +785,16 @@ def validate_greeting(text, target_city=None):
         errs.append("no_question_end")
     if len(t) < 70 or len(t) > 260:
         errs.append(f"len={len(t)}")
+    if ";" in t or "；" in t:
+        errs.append("has_semicolon")
+    if "面试邀请" in t:
+        errs.append("mentions_interview_invite")
+    if "青年驿站" in t:
+        errs.append("mentions_youth_station")
+    if re.search(r"恰好对我胃口|沟通不怵", t):
+        errs.append("cliche_phrase")
+    if re.search(r"专升本|自考|函授|成考|学历路径", t):
+        errs.append("mentions_edu_path")
     for w in GREETING_FORBID:
         if w in t:
             errs.append(f"forbidden:{w}")
@@ -792,6 +803,18 @@ def validate_greeting(text, target_city=None):
     if re.search(r"发您?简历|附上简历|简历已发|发送简历", t):
         errs.append("mentions_send_resume")
     return errs
+
+
+def greeting_quality_report(text, target_city=None):
+    t = (text or "").strip() if isinstance(text, str) else ""
+    errs = validate_greeting(t, target_city=target_city)
+    return {
+        "ok": not errs,
+        "errors": errs,
+        "length": len(t),
+        "in_target_len": 120 <= len(t) <= 190,
+        "target_len": "120-190",
+    }
 
 
 def _title_call(boss_name):
@@ -844,10 +867,11 @@ def generate_greeting(job, con=None, facts_file=None, style_file=None, target_ci
         f"请为下面这个岗位写一条招呼语，直接发给招聘者。\n\n"
         f"【写法要求】\n"
         f"- 开头：您好，{call_name}，我现在正在{city}求职，岗位要求的时间我都能接受。\n"
-        f"- 中间：先看岗位JD，从事实库挑2-3条最搭边的，用“平时/之前/在校”这类状态语气点到为止，"
-        f"多用岗位会认的专业词，不列技能清单、不展开讲故事、不夸大，宁可少说不要凑满。\n"
+        f"- 中间：只说想做什么、能做什么，从事实库挑2-3条最搭边的，用“平时/之前/在校”这类状态语气点到为止，"
+        f"不复述岗位名称和JD原句，不列技能清单、不展开讲故事、不夸大，宁可少说不要凑满。\n"
         f"- 结尾：一句“我看岗位的要求自己能够对上，想和您聊一聊这个岗位，您看可以吗？”之类，判断和请求连着，以问号结尾。\n"
-        f"- 口语自然，不用分号、括号注解、“首先其次”，不要模板腔，不要提发简历。\n"
+        f"- 口语自然，不用分号（;/；）、括号注解、“首先其次”，不要模板腔，不用“恰好对我胃口/沟通不怵”类套话。\n"
+        f"- 严禁提发简历、面试邀请、青年驿站，严禁自曝学历路径（如专升本/自考/函授/成考）。\n"
         f"- 长度120~190字，只输出招呼语正文（无编号/引号/标题/解释）。\n"
         f"- 严禁出现：{'/'.join(GREETING_FORBID)}。\n"
         + (f"\n【写法风格参考（学思维，不抄句子）】\n{style}\n" if style else "")
@@ -892,6 +916,9 @@ def generate_greeting(job, con=None, facts_file=None, style_file=None, target_ci
                     "tries": attempt,
                     "dur_s": round(time.monotonic() - t0, 2),
                     "length": len(text),
+                    "in_target_len": 120 <= len(text) <= 190,
+                    "validation_errors": [],
+                    "model": agent.MODEL if agent.KEY else ext_cmd.split()[0],
                     "resume_sent": False,
                 }
             last_err = f"validation_failed({','.join(errs)}): {text[:80]}"
@@ -902,9 +929,29 @@ def generate_greeting(job, con=None, facts_file=None, style_file=None, target_ci
 
 
 # ---------------- Exit hard gate & boss-run exclusivity ----------------
+def check_frp_registered(port=None, timeout=3):
+    """FRP 手机国内出口硬门禁：手机 frpc 注册口 127.0.0.1:18086 必须监听。
+    一切国内站/BOSS 访问只走 FRP（分流口 18088 -> 手机流量），18086 不监听
+    即出口断，立刻停手，绝不直连暴露台湾出口。"""
+    p = int(port or os.environ.get("BOBO_FRP_PORT", "18086"))
+    if p <= 0:
+        return {"ok": True, "port": p, "skipped": True}
+    try:
+        with socket.create_connection(("127.0.0.1", p), timeout=timeout):
+            return {"ok": True, "port": p, "listen": True}
+    except Exception as e:
+        return {"ok": False, "port": p, "listen": False, "error": agent.redact_text(str(e))}
+
+
 def check_exit_gate(proxy_url=None, check_url=None, timeout=8):
+    """双验：FRP 18086 监听 + 经分流口 18088 访问百度 200，任一不过 fail-closed。"""
     proxy = proxy_url or os.environ.get("BOBO_EXIT_PROXY", "http://127.0.0.1:18088")
     url = check_url or os.environ.get("BOBO_EXIT_CHECK_URL", "https://www.baidu.com")
+    frp = check_frp_registered()
+    if not frp["ok"]:
+        return {"ok": False, "code": "000", "proxy": proxy, "url": url,
+                "frp": frp, "blocked": "frp_down",
+                "error": "FRP 手机出口断（18086 无监听），停手不直连"}
     try:
         cp = subprocess.run(
             ["curl", "-s", "-m", str(timeout), "--noproxy", "", "-x", proxy,
@@ -913,8 +960,8 @@ def check_exit_gate(proxy_url=None, check_url=None, timeout=8):
         )
         code = (cp.stdout or "000").strip()
     except Exception as e:
-        return {"ok": False, "code": "000", "proxy": proxy, "error": agent.redact_text(str(e))}
-    return {"ok": code == "200", "code": code, "proxy": proxy, "url": url}
+        return {"ok": False, "code": "000", "proxy": proxy, "frp": frp, "error": agent.redact_text(str(e))}
+    return {"ok": code == "200", "code": code, "proxy": proxy, "url": url, "frp": frp}
 
 
 def check_cdp_endpoint(cdp_url=None, timeout=5):
@@ -928,37 +975,67 @@ def check_cdp_endpoint(cdp_url=None, timeout=5):
         return {"ok": False, "cdp_url": base, "error": agent.redact_text(str(e))}
 
 
-def check_boss_run_busy():
-    """Inspect /proc for an active boss-run.mjs worker process without spawning shell commands.
-    Ignores this process and prompts that merely mention 'boss-run'."""
-    my_pid = os.getpid()
-    busy = []
-    proc_root = Path("/proc")
-    if not proc_root.exists():
-        return {"busy": False, "pids": []}
-    for entry in proc_root.iterdir():
-        if not entry.name.isdigit():
-            continue
-        pid = int(entry.name)
-        if pid == my_pid:
-            continue
+def _check_boss_lock_files():
+    """Probe existing /tmp/boss-loop-*.lock files read-only without creating files."""
+    held = []
+    try:
+        import fcntl
+    except Exception:
+        return held
+    tmp_root = Path("/tmp")
+    if not tmp_root.exists():
+        return held
+    for p in sorted(tmp_root.glob("boss-loop-*.lock")):
+        fd = None
         try:
-            raw = (entry / "cmdline").read_bytes()
+            fd = os.open(str(p), os.O_RDONLY)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except BlockingIOError:
+            held.append(str(p))
         except OSError:
             continue
-        if not raw:
-            continue
-        argv = [part.decode("utf-8", "replace") for part in raw.split(b"\x00") if part]
-        if not argv:
-            continue
-        exe = os.path.basename(argv[0])
-        # Match actual node/script execution of boss-run.mjs (not agent prompt strings).
-        if exe in ("node", "nodejs", "bun", "deno", "flock"):
-            for tok in argv[1:6]:
-                if os.path.basename(tok) in ("boss-run.mjs", "boss-run"):
-                    busy.append({"pid": pid, "cmd": " ".join(argv[:4])[:120]})
-                    break
-    return {"busy": bool(busy), "pids": busy}
+        finally:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+    return held
+
+
+def check_boss_run_busy():
+    """Inspect /proc for active boss-run/boss-loop worker processes (and flock files)
+    without spawning shell commands. Ignores this process and prompts mentioning names."""
+    my_pid = os.getpid()
+    busy = []
+    targets = ("boss-run.mjs", "boss-run", "boss-loop.mjs", "boss-loop")
+    proc_root = Path("/proc")
+    if proc_root.exists():
+        for entry in proc_root.iterdir():
+            if not entry.name.isdigit():
+                continue
+            pid = int(entry.name)
+            if pid == my_pid:
+                continue
+            try:
+                raw = (entry / "cmdline").read_bytes()
+            except OSError:
+                continue
+            if not raw:
+                continue
+            argv = [part.decode("utf-8", "replace") for part in raw.split(b"\x00") if part]
+            if not argv:
+                continue
+            exe = os.path.basename(argv[0])
+            # Match actual runtime execution of boss-run/boss-loop (not agent prompt strings).
+            if exe in ("node", "nodejs", "bun", "deno", "flock"):
+                for tok in argv[1:8]:
+                    if os.path.basename(tok) in targets:
+                        busy.append({"pid": pid, "cmd": " ".join(argv[:5])[:140]})
+                        break
+    locks = _check_boss_lock_files()
+    return {"busy": bool(busy or locks), "pids": busy, "locks": locks}
 
 
 def wait_for_browser_free(max_wait_sec=0, poll_sec=5):

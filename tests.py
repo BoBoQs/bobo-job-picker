@@ -2114,6 +2114,161 @@ try:
         _bj._call_bridge = _bj_orig_bridge
         _bj_con.close()
     print("Stage 7 (Browser CDP / Human Layer / Full Job-Hunting) tests passed")
+
+    # --- Stage 8 regressions: Random 3-window Scheduler, boss-loop Mutex, Greeting Rules, Accept-Live ---
+    import random as _rnd8
+    import scheduler as _sch
+
+    # 8.1 Multi-day randomized window distribution, non-overlap, duration/gap/kw bounds
+    _rng8 = _rnd8.Random(20261226)
+    _starts_seen = set()
+    for _d_idx in range(30):
+        _ws = _sch.build_daily_windows(now_min=0, num_windows=3, win_start_hour=9, win_end_hour=21, rng=_rng8)
+        check(f"S8 day {_d_idx} generates 3 windows", len(_ws) == 3)
+        for _wi, _sl in enumerate(_ws):
+            _dur = _sl["end_min"] - _sl["start_min"]
+            check("S8 window inside 09:00-21:00", 9 * 60 <= _sl["start_min"] < _sl["end_min"] <= 21 * 60)
+            check("S8 window duration within 35-75m", 35 <= _dur <= 75 and _sl["duration_min"] == _dur)
+            check("S8 window keywords within 12-20", 12 <= _sl["max_keywords"] <= 20)
+            check("S8 window greets cap within 4-9", 4 <= _sl["max_greets"] <= 9)
+            if _wi > 0:
+                _gap = _sl["start_min"] - _ws[_wi - 1]["end_min"]
+                check("S8 windows non-overlapping with >=55m rest", _gap >= 55)
+        _starts_seen.add(tuple(_sl["start_min"] for _sl in _ws))
+    check("S8 multi-day plans vary unpredictably (>=25/30 unique)", len(_starts_seen) >= 25)
+
+    # 8.2 Late-day window gracefully shrinks count without overlap or <35m segment
+    _late = _sch.build_daily_windows(now_min=20 * 60 + 40, num_windows=3, win_start_hour=9, win_end_hour=21, rng=_rng8)
+    check("S8 late-day (<35m left) produces empty plan cleanly", _late == [])
+    _skip_ws = _sch.build_daily_windows(now_min=0, num_windows=3, rng=_rnd8.Random(7), skip_prob=0.5)
+    check("S8 random skip_prob keeps at least 1 enabled slot", any(_sl["enabled"] for _sl in _skip_ws))
+
+    # 8.3 Greeting extra rules (semicolon, interview invite, youth station, cliche, edu path)
+    _g_base = (
+        "您好，陈女士，我现在正在深圳求职，岗位要求的时间我都能接受。"
+        "平时一直在做大模型效果评估和提示词调优，也搭过自动化评测工作流来回归验证输出质量。"
+        "我看岗位的要求自己能够对上，想和您聊一聊这个岗位，您看可以吗？"
+    )
+    check("S8 greeting_quality_report passes clean greeting",
+          _bj.greeting_quality_report(_g_base)["ok"] is True)
+    for _bad_lbl, _bad_txt in [
+        ("semicolon", _g_base.replace("，也", "；也")),
+        ("interview invite", _g_base.replace("聊一聊", "发个面试邀请聊")),
+        ("youth station", _g_base.replace("深圳求职", "深圳住青年驿站求职")),
+        ("cliche", _g_base.replace("自己能够对上", "恰好对我胃口")),
+        ("cliche2", _g_base.replace("自己能够对上", "沟通不怵")),
+        ("edu path", _g_base.replace("平时", "平时专升本")),
+    ]:
+        check(f"S8 validate_greeting rejects {_bad_lbl}", bool(_bj.validate_greeting(_bad_txt)))
+
+    # 8.4 Persistence anti-replan, cross-day auto-new, atomic anti-double-run, mutex skip, status query, accept-live dry-run
+    _s8_con = harness.db()
+    _s8_orig_gate = _bj.check_exit_gate
+    _s8_orig_cdp = _bj.check_cdp_endpoint
+    _s8_orig_busy = _bj.check_boss_run_busy
+    _s8_orig_allow = os.environ.get("BOBO_ALLOW_REAL_GREET")
+    try:
+        os.environ.pop("BOBO_ALLOW_REAL_GREET", None)
+        _p1 = _sch.get_or_create_daily_plan(_s8_con, day="2099-01-01", rng=_rnd8.Random(101))
+        _p1_again = _sch.get_or_create_daily_plan(_s8_con, day="2099-01-01", rng=_rnd8.Random(999))
+        check("S8 same-day plan persisted and not re-randomized on restart",
+              _p1["created"] is True and _p1_again["created"] is False
+              and [(s["start_min"], s["end_min"], s["max_keywords"]) for s in _p1["slots"]]
+                  == [(s["start_min"], s["end_min"], s["max_keywords"]) for s in _p1_again["slots"]])
+        _p2 = _sch.get_or_create_daily_plan(_s8_con, day="2099-01-02", rng=_rnd8.Random(102))
+        check("S8 cross-day creates fresh plan automatically",
+              _p2["created"] is True and _p2["day"] == "2099-01-02"
+              and [(s["start_min"], s["end_min"]) for s in _p2["slots"]]
+                  != [(s["start_min"], s["end_min"]) for s in _p1["slots"]])
+
+        # Switch & status query
+        _sch.set_scheduler_enabled(_s8_con, True)
+        _st_q = _sch.get_scheduler_status(_s8_con, day="2099-01-01", include_probes=False)
+        check("S8 status query reports enabled, 3 slots, pending=3, safety_cap_is_not_target",
+              _st_q["ok"] is True and _st_q["enabled"] is True
+              and _st_q["slot_count"] == 3 and _st_q["pending_count"] == 3
+              and _st_q["safety_cap_is_not_target"] is True and _st_q["today_greeted"] == 0)
+
+        # Mutex skip when boss-loop/boss-run is busy
+        _bj.check_boss_run_busy = lambda: {"busy": True, "pids": [{"pid": 99999, "cmd": "node boss-loop.mjs"}], "locks": []}
+        _bj.check_exit_gate = lambda *a, **k: {"ok": True, "code": "200", "proxy": "http://127.0.0.1:18088"}
+        _bj.check_cdp_endpoint = lambda *a, **k: {"ok": True, "cdp_url": "http://127.0.0.1:9223", "browser": "Chrome"}
+        _pipe_called = {"n": 0}
+        def _fake_pipe(args):
+            _pipe_called["n"] += 1
+            return {"ok": True, "dry_run": True, "stop_reason": "mock", "kws_checked": 1, "details_read": 1, "passed_count": 1, "greeted_count": 0}
+        _busy_skip = _sch.run_slot(_s8_con, day="2099-01-01", slot_id=1, dry_run=True, pipeline_fn=_fake_pipe)
+        check("S8 busy boss-loop skips slot without calling pipeline",
+              _busy_skip.get("skipped") is True and _busy_skip.get("blocked") == "boss_run_active"
+              and _pipe_called["n"] == 0)
+
+        # Exit gate fail-closed skips slot 2
+        _bj.check_boss_run_busy = lambda: {"busy": False, "pids": [], "locks": []}
+        _bj.check_exit_gate = lambda *a, **k: {"ok": False, "code": "000", "proxy": "http://127.0.0.1:18088"}
+        _gate_skip = _sch.run_slot(_s8_con, day="2099-01-01", slot_id=2, dry_run=True, pipeline_fn=_fake_pipe)
+        check("S8 failed exit gate skips slot without calling pipeline",
+              _gate_skip.get("skipped") is True and _gate_skip.get("blocked") == "exit_gate_failed"
+              and _pipe_called["n"] == 0)
+
+        # Run slot 3 once, second attempt must NOT double-run
+        _bj.check_exit_gate = lambda *a, **k: {"ok": True, "code": "200", "proxy": "http://127.0.0.1:18088"}
+        _run_ok = _sch.run_slot(_s8_con, day="2099-01-01", slot_id=3, dry_run=True, pipeline_fn=_fake_pipe)
+        _run_dup = _sch.run_slot(_s8_con, day="2099-01-01", slot_id=3, dry_run=True, pipeline_fn=_fake_pipe)
+        _st_after = _sch.get_scheduler_status(_s8_con, day="2099-01-01", include_probes=False)
+        check("S8 slot executes once and rejects duplicate run",
+              _run_ok.get("ok") is True and _run_dup.get("skipped") is True
+              and _pipe_called["n"] == 1
+              and _st_after["done_count"] == 1 and _st_after["skipped_count"] == 2
+              and _st_after["pending_count"] == 0)
+
+        # accept_live default dry-run & lock enforcement (never opens browser or sends resume)
+        _al_dry = _sch.accept_live(_s8_con, max_greets=99, live=False, browse=False, pipeline_fn=_fake_pipe)
+        _al_locked = _sch.accept_live(_s8_con, max_greets=2, live=True, browse=False, pipeline_fn=_fake_pipe)
+        check("S8 accept_live clamps max_greets<=2, stays dry_run without env lock, never calls pipeline",
+              _al_dry["ok"] is True and _al_dry["mode"] == "dry_run"
+              and _al_dry["segment"]["max_greets"] == 2
+              and _al_dry["never_send_resume"] is True
+              and _al_locked["mode"] == "dry_run"
+              and _al_locked["locks"]["env_allow_real_greet"] is False
+              and _pipe_called["n"] == 1)
+
+        # Harness tool registration + /api/state exposure
+        _s8_tools = harness.make_tools(_s8_con, 910)
+        for _tn8 in ("job_schedule_plan", "job_schedule_status", "job_schedule_control",
+                     "job_schedule_run_slot", "job_accept_live"):
+            check(f"S8 harness exposes {_tn8}", _tn8 in _s8_tools)
+        _s8_tok = os.environ.get("AGENT_TOKEN")
+        os.environ["AGENT_TOKEN"] = "s8-tok"
+        _s8_srv, _s8_port = _run_server(harness.Handler)
+        try:
+            _st8, _raw8 = _http_req(_s8_port, "GET", "/api/state", headers={"X-Agent-Token": "s8-tok"})
+            _j8 = json.loads(_raw8)
+            check("S8 /api/state exposes tools list and dailySchedule",
+                  _st8 == 200 and "job_accept_live" in (_j8.get("tools") or [])
+                  and "job_schedule_status" in (_j8.get("tools") or [])
+                  and isinstance(_j8.get("dailySchedule"), dict))
+        finally:
+            _s8_srv.shutdown(); _s8_srv.server_close()
+            if _s8_tok is None:
+                os.environ.pop("AGENT_TOKEN", None)
+            else:
+                os.environ["AGENT_TOKEN"] = _s8_tok
+
+        # Sync script exists and avoids hardcoded remote data path
+        _sync_sh = _repo_s6 / "deploy" / "sync-demo.sh"
+        check("S8 deploy/sync-demo.sh exists without rm or hardcoded data path",
+              _sync_sh.exists() and ("/data/" + "agent") not in _sync_sh.read_text(encoding="utf-8")
+              and "rm " not in _sync_sh.read_text(encoding="utf-8"))
+    finally:
+        _bj.check_exit_gate = _s8_orig_gate
+        _bj.check_cdp_endpoint = _s8_orig_cdp
+        _bj.check_boss_run_busy = _s8_orig_busy
+        if _s8_orig_allow is None:
+            os.environ.pop("BOBO_ALLOW_REAL_GREET", None)
+        else:
+            os.environ["BOBO_ALLOW_REAL_GREET"] = _s8_orig_allow
+        _s8_con.close()
+    print("Stage 8 (Random Scheduler / boss-loop Mutex / Greeting Rules / Accept-Live) tests passed")
 finally:
     for _k, _v in _ORIG_MAIN.items():
         setattr(main, _k, _v)

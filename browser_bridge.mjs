@@ -73,10 +73,29 @@ async function loadHumanLayer(overridePath = "") {
   return { mod, humanPath, humanDir: path.dirname(humanPath) };
 }
 
+async function checkFrpRegistered() {
+  // FRP 手机国内出口硬门禁：手机 frpc 注册口 18086 必须监听，断线停手绝不直连。
+  const port = Number(process.env.BOBO_FRP_PORT || 18086);
+  if (!(port > 0)) return { ok: true, port, skipped: true };
+  const net = await import("node:net");
+  return new Promise((resolve) => {
+    const sock = net.createConnection({ host: "127.0.0.1", port });
+    const done = (ok) => { try { sock.destroy(); } catch {} resolve({ ok, port, listen: ok }); };
+    sock.setTimeout(3000);
+    sock.once("connect", () => done(true));
+    sock.once("timeout", () => done(false));
+    sock.once("error", () => done(false));
+  });
+}
+
 async function checkExitGate(proxyUrl = DEFAULT_EXIT_PROXY, humanMod = null) {
+  const frp = await checkFrpRegistered();
+  if (!frp.ok) {
+    throw new StopError(`FRP 手机出口断（18086 无监听），停手不直连`, "frp_down");
+  }
   if (proxyUrl === "http://127.0.0.1:18088" && humanMod && typeof humanMod.checkDomesticExit === "function") {
     const code = await humanMod.checkDomesticExit();
-    return { ok: code === "200", code, proxy: proxyUrl, via: "human.mjs" };
+    return { ok: code === "200", code, proxy: proxyUrl, via: "human.mjs", frp };
   }
   const { stdout } = await execFileAsync("curl", [
     "-s", "-m", "8",
@@ -90,7 +109,7 @@ async function checkExitGate(proxyUrl = DEFAULT_EXIT_PROXY, humanMod = null) {
   if (code !== "200") {
     throw new StopError(`exit gate failed: code=${code} via ${proxyUrl}`, "exit_gate");
   }
-  return { ok: true, code, proxy: proxyUrl, via: "curl" };
+  return { ok: true, code, proxy: proxyUrl, via: "curl", frp };
 }
 
 async function connectBrowser(cdpUrl, humanLayer) {

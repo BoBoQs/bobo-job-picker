@@ -251,6 +251,31 @@ def _():
     assert tsteps[1]["result"]["dry_run"] is True and tsteps[1]["result"]["sent"] is False, tsteps[1]
     assert tsteps[1]["result"]["resume_sent"] is False, tsteps[1]
 
+@case("scheduler tools: status query + dry-run accept-live")
+def _():
+    import browser_job
+    orig_busy = browser_job.check_boss_run_busy
+    orig_gate = browser_job.check_exit_gate
+    orig_cdp = browser_job.check_cdp_endpoint
+    browser_job.check_boss_run_busy = lambda: {"busy": True, "pids": [{"pid": 1, "cmd": "node boss-loop.mjs"}], "locks": []}
+    browser_job.check_exit_gate = lambda *a, **k: {"ok": True, "code": "200", "proxy": "http://127.0.0.1:18088"}
+    browser_job.check_cdp_endpoint = lambda *a, **k: {"ok": True, "cdp_url": "http://127.0.0.1:9223", "browser": "Chrome"}
+    try:
+        outs, _ = run_case([
+            tool_call("job_schedule_status", {"include_probes": False}, cid="s1"),
+            tool_call("job_accept_live", {"max_greets": 2, "live": True, "confirm_real_send": True}, cid="s2"),
+            {"role": "assistant", "content": "已查调度并确认boss-loop在跑，保持dry-run未动浏览器。"},
+        ], ["查今天三段计划并预检真打验收"])
+    finally:
+        browser_job.check_boss_run_busy = orig_busy
+        browser_job.check_exit_gate = orig_gate
+        browser_job.check_cdp_endpoint = orig_cdp
+    tsteps = [s for s in outs[0]["steps"] if "tool" in s]
+    assert [s["tool"] for s in tsteps] == ["job_schedule_status", "job_accept_live"], tsteps
+    assert tsteps[0]["result"]["slot_count"] >= 0 and tsteps[0]["result"]["safety_cap_is_not_target"] is True, tsteps[0]
+    assert tsteps[1]["result"]["mode"] == "dry_run" and tsteps[1]["result"]["never_send_resume"] is True, tsteps[1]
+    assert tsteps[1]["result"]["blocked"] == "boss_run_active", tsteps[1]
+
 def live():
     """Real-model eval: needs LLM_API_KEY. Checks 5 core end-to-end scenarios."""
     import main
