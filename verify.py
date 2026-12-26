@@ -324,6 +324,13 @@ def run_static_checks(pycache_dir):
                 covered.update(pyfiles)
             elif tok.endswith(".py"):
                 covered.add(tok)
+    # Files imported by tests.py are syntax-checked when CI runs tests.py,
+    # even if the py_compile step does not list them explicitly.
+    tests_text = (REPO / "tests.py").read_text(encoding="utf-8") if (REPO / "tests.py").exists() else ""
+    for f in pyfiles:
+        mod = f[:-3]
+        if f"import {mod}" in tests_text or f"from {mod} import" in tests_text:
+            covered.add(f)
     missing_py = sorted(set(pyfiles) - covered)
     if not py_compile_cmds:
         missing.append("py_compile step missing")
